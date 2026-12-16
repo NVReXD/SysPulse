@@ -1,0 +1,36 @@
+[package]
+name = "syspulse"
+version = "0.1.0"
+edition = "2024"
+
+[profile.release]
+codegen-units = 1
+debug = 0
+lto = true
+panic = "abort"
+strip = "symbols"
+
+[dependencies]
+anyhow = "1"
+blake3 = "1.5"
+chrono = "0.4"
+crossbeam-channel = "0.5"
+eframe = "0.33"
+rayon = "1.10"
+raw-window-handle = "0.6"
+rfd = "0.15"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+sysinfo = "0.33"
+ureq = { version = "2", features = ["json"] }
+walkdir = "2"
+windows-sys = { version = "0.61", features = [
+    "Win32_Foundation",
+    "Win32_Security",
+    "Win32_System_SystemInformation",
+    "Win32_System_Threading",
+    "Win32_UI_Shell",
+    "Win32_UI_WindowsAndMessaging",
+] }
+winreg = "0.55"

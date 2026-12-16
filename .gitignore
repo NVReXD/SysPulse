@@ -1,0 +1,10 @@
+/target
+Cargo.lock
+*.log
+*.tmp
+SysPulseData/
+Demo_Stand/
+syspulse_report.md
+syspulse_passport.html
+.DS_Store
+Thumbs.db
