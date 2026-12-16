@@ -33,9 +33,9 @@ use crate::theme::{
     set_accent_preset, set_backdrop_ok, settings_row, sparkline_chart, toggle_switch, with_icon,
 };
 use crate::win32::{
-    find_locking_processes, is_context_menu_installed, is_running_as_admin, open_shell_target,
-    restart_as_admin, reveal_in_explorer, set_context_menu_installed, set_window_backdrop,
-    sync_frameless_window_style,
+    ensure_frameless_style_clean, find_locking_processes, is_context_menu_installed,
+    is_running_as_admin, open_shell_target, restart_as_admin, reveal_in_explorer,
+    set_context_menu_installed, set_window_backdrop, sync_frameless_window_style,
 };
 use chrono::Local;
 use crossbeam_channel::{Receiver, Sender, unbounded};
@@ -198,6 +198,7 @@ pub struct SysPulseApp {
     hwnd: Option<isize>,
     pending_frame_sync: u8,
     startup_frame_sync_at: Option<Instant>,
+    last_window_rect: Option<egui::Rect>,
     backdrop_ok: bool,
     show_settings: bool,
     show_ai_modal: bool,
@@ -295,6 +296,7 @@ impl SysPulseApp {
             hwnd,
             pending_frame_sync: 6,
             startup_frame_sync_at: Some(Instant::now() + Duration::from_millis(350)),
+            last_window_rect: None,
             backdrop_ok: false,
             show_settings: false,
             show_ai_modal: false,
@@ -2934,6 +2936,22 @@ impl eframe::App for SysPulseApp {
     }
 
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+
+        if self.settings.custom_titlebar {
+            if let Some(h) = self.hwnd {
+                if ensure_frameless_style_clean(h) {
+                    set_window_backdrop(h, self.settings.liquid_glass, self.settings.theme == ThemeMode::Dark);
+                }
+            }
+            let cur_rect = ctx.input(|i| i.viewport().inner_rect);
+            if cur_rect.is_some() && cur_rect != self.last_window_rect {
+                let had_prev = self.last_window_rect.is_some();
+                self.last_window_rect = cur_rect;
+                if had_prev && self.pending_frame_sync == 0 {
+                    self.pending_frame_sync = 2;
+                }
+            }
+        }
         if let Some(at) = self.startup_frame_sync_at {
             if Instant::now() >= at {
                 self.startup_frame_sync_at = None;

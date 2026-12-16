@@ -247,19 +247,22 @@ unsafe extern "system" {
 const GWL_STYLE: i32 = -16;
 const WS_CAPTION: i32 = 0x00C0_0000;
 const WS_SYSMENU: i32 = 0x0008_0000;
+const WS_MINIMIZEBOX: i32 = 0x0002_0000;
+const WS_MAXIMIZEBOX: i32 = 0x0001_0000;
+const FRAMELESS_STRIP_MASK: i32 = WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX | WS_MAXIMIZEBOX;
 const SWP_NOSIZE: u32 = 0x0001;
 const SWP_NOMOVE: u32 = 0x0002;
 const SWP_NOZORDER: u32 = 0x0004;
+const SWP_NOACTIVATE: u32 = 0x0010;
 const SWP_FRAMECHANGED: u32 = 0x0020;
 
 pub fn sync_frameless_window_style(hwnd: isize, frameless: bool) {
     unsafe {
         let style = GetWindowLongW(hwnd, GWL_STYLE);
-        let mask = WS_CAPTION | WS_SYSMENU;
         let new_style = if frameless {
-            style & !mask
+            style & !FRAMELESS_STRIP_MASK
         } else {
-            style | mask
+            style | FRAMELESS_STRIP_MASK
         };
         if new_style != style {
             SetWindowLongW(hwnd, GWL_STYLE, new_style);
@@ -271,8 +274,28 @@ pub fn sync_frameless_window_style(hwnd: isize, frameless: bool) {
             0,
             0,
             0,
-            SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_FRAMECHANGED,
+            SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED,
         );
+    }
+}
+
+pub fn ensure_frameless_style_clean(hwnd: isize) -> bool {
+    unsafe {
+        let style = GetWindowLongW(hwnd, GWL_STYLE);
+        if (style & FRAMELESS_STRIP_MASK) != 0 {
+            SetWindowLongW(hwnd, GWL_STYLE, style & !FRAMELESS_STRIP_MASK);
+            SetWindowPos(
+                hwnd,
+                0,
+                0,
+                0,
+                0,
+                0,
+                SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED,
+            );
+            return true;
+        }
+        false
     }
 }
 
