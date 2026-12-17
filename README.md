@@ -20,13 +20,19 @@
 
 > **Интерфейс:** тёмная и светлая темы, режим **Liquid Glass** (системное размытие Windows 11 DWM Acrylic), 5 акцентных палитр, опциональная кастомная безрамочная шапка окна, переключение языка **RU / EN**, масштабирование `50%–200%` и встроенные всплывающие подсказки.
 
-<!-- Раскомментируйте после добавления скриншотов в папку docs/screenshots/
 ## Скриншоты
 
-| Диагностика и Liquid Glass | Безопасность и PE-энтропия Шеннона |
+| Диагностика, микрокод и живые графики (`Liquid Glass`) | Очистка кэша с режимом Dry Run и точными размерами |
 | :---: | :---: |
-| ![Диагностика](docs/screenshots/diagnostics.png) | ![Безопасность](docs/screenshots/security.png) |
--->
+| ![Диагностика](docs/screenshots/diagnostics.jpg) | ![Очистка](docs/screenshots/cleaner.jpg) |
+
+| Аудит защиты ОС | Угрозы, Masquerading (MITRE T1036) и VirusTotal API |
+| :---: | :---: |
+| ![Защита ОС](docs/screenshots/security-os.jpg) | ![Угрозы и файлы](docs/screenshots/security-threats.jpg) |
+
+| Настройки: темы, 5 акцентов, Liquid Glass, масштаб | Восстановление Windows (Точки, SFC, DISM, CHKDSK) |
+| :---: | :---: |
+| ![Настройки](docs/screenshots/settings-emerald.jpg) | ![Восстановление](docs/screenshots/recovery.jpg) |
 
 ---
 
