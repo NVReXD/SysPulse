@@ -34,6 +34,12 @@
 | :---: | :---: |
 | ![Настройки](docs/screenshots/settings-emerald.jpg) | ![Восстановление](docs/screenshots/recovery.jpg) |
 
+| Обезличенный «Отчёт для ИИ» (3 формата) | Автономный инженерный HTML-паспорт (SVG) |
+| :---: | :---: |
+| ![Отчёт для ИИ](docs/screenshots/ai-report.jpg) | ![HTML-паспорт](docs/screenshots/html-passport.jpg) |
+
+> **Пример готового автономного HTML-паспорта:** [docs/examples/SysPulse_Passport_Example.html](docs/examples/SysPulse_Passport_Example.html) *(открывается в любом браузере без интернета, готов к печати в PDF).*
+
 ---
 
 ## Функциональные модули

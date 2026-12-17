@@ -1,0 +1,160 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Инженерный паспорт ПК — SysPulse (2026-12-17 03:11:25)</title>
+<style>
+  :root {
+    --bg: #0b0e1a; --card: #13182b; --card-hi: #1c233d; --border: #283254;
+    --text: #e6eaf5; --dim: #8f9bb8; --accent: #7c6cff;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; padding: 32px 20px; font-family: 'Segoe UI', system-ui, -apple-system, sans-serif;
+    background: var(--bg); color: var(--text); line-height: 1.5;
+  }
+  .wrap { max-width: 980px; margin: 0 auto; }
+  header {
+    display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap;
+    gap: 16px; margin-bottom: 22px; padding-bottom: 16px; border-bottom: 1px solid var(--border);
+  }
+  .brand { display: flex; align-items: center; gap: 14px; }
+  .logo {
+    width: 44px; height: 44px; border-radius: 12px; background: linear-gradient(135deg, #8a68ff, #4f8cff);
+    display: flex; align-items: center; justify-content: center;
+  }
+  h1 { margin: 0; font-size: 23px; letter-spacing: -0.3px; }
+  h1 span { color: var(--accent); }
+  .meta { color: var(--dim); font-size: 13px; }
+  .card {
+    background: var(--card); border: 1px solid var(--border); border-radius: 16px;
+    padding: 22px; margin-bottom: 18px;
+  }
+  h2 { margin: 0 0 14px 0; font-size: 17px; color: #fff; }
+  h3 { margin: 14px 0 8px 0; font-size: 14px; color: var(--dim); }
+  .hero { display: grid; grid-template-columns: 160px 1fr; gap: 24px; align-items: center; }
+  .ring-box { position: relative; width: 140px; height: 140px; margin: 0 auto; }
+  .ring-lbl {
+    position: absolute; inset: 0; display: flex; flex-direction: column;
+    align-items: center; justify-content: center;
+  }
+  .ring-num { font-size: 28px; font-weight: 700; }
+  .ring-word { font-size: 13px; color: #fbbf24; font-weight: 600; }
+  ul.reasons { margin: 8px 0 0 0; padding-left: 20px; color: var(--text); font-size: 14px; }
+  ul.reasons li.ok, .ok-note { color: #34d399; font-weight: 600; }
+  .bar-group { margin-top: 12px; }
+  .bar-head { display: flex; justify-content: space-between; font-size: 13px; margin-bottom: 5px; }
+  .bar-track { height: 10px; background: var(--card-hi); border-radius: 6px; overflow: hidden; }
+  .bar-fill { height: 100%; border-radius: 6px; }
+  table { width: 100%; border-collapse: collapse; font-size: 14px; }
+  th, td { text-align: left; padding: 9px 10px; border-bottom: 1px solid var(--border); }
+  th { color: var(--dim); font-weight: 600; font-size: 12.5px; text-transform: uppercase; }
+  td.k { color: var(--dim); width: 32%; }
+  .badge { padding: 3px 10px; border-radius: 99px; font-size: 12px; font-weight: 600; }
+  .badge-ok { background: rgba(52,211,153,0.16); color: #34d399; }
+  .badge-warn { background: rgba(248,113,113,0.18); color: #f87171; }
+  .grid3 { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 12px; }
+  .stat { background: var(--card-hi); border-radius: 12px; padding: 14px; }
+  .stat-lbl { color: var(--dim); font-size: 12.5px; }
+  .stat-val { font-size: 20px; font-weight: 700; margin: 4px 0; }
+  .stat-sub { color: var(--accent); font-size: 12.5px; }
+  pre {
+    background: var(--card-hi); padding: 12px; border-radius: 10px; overflow-x: auto;
+    font-size: 12.5px; color: #cbd5e1; margin: 0;
+  }
+  footer { text-align: center; color: var(--dim); font-size: 12px; margin-top: 22px; }
+  @media print {
+    body { background: #fff; color: #111; padding: 0; }
+    .card { background: #fff; border-color: #cbd5e1; break-inside: avoid; }
+    h2, .ring-num { color: #111; }
+    td.k, .meta, th { color: #475569; }
+    .bar-track, .stat, pre { background: #f1f5f9; color: #0f172a; }
+  }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <div class="brand">
+      <div class="logo">
+        <svg width="28" height="28" viewBox="0 0 32 32" fill="none">
+          <polyline points="3,17 10,17 14,7 18,25 22,13 25,17 29,17" stroke="#ffffff" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/>
+        </svg>
+      </div>
+      <div>
+        <h1>Sys<span>Pulse</span> — Инженерный паспорт ПК</h1>
+        <div class="meta">Сформирован автономно • 2026-12-17 03:11:25</div>
+      </div>
+    </div>
+    <div class="meta">Готов к печати в PDF (Ctrl + P)</div>
+  </header>
+
+  <section class="card hero">
+    <div class="ring-box">
+      <svg width="140" height="140" viewBox="0 0 120 120">
+        <circle cx="60" cy="60" r="52" stroke="#1c233d" stroke-width="10" fill="none"/>
+        <circle cx="60" cy="60" r="52" stroke="#fbbf24" stroke-width="10" fill="none"
+                stroke-linecap="round" transform="rotate(-90 60 60)"
+                stroke-dasharray="261.38 326.73"/>
+      </svg>
+      <div class="ring-lbl">
+        <div class="ring-num">80%</div>
+        <div class="ring-word">Внимание</div>
+      </div>
+    </div>
+    <div>
+      <h2>Индекс технического состояния системы</h2>
+      <ul class="reasons"><li>Защита в реальном времени (Defender): Отключена</li><li>Аппаратная защита (Secure Boot / TPM): Secure Boot: False | TPM: True</li></ul>
+      <div class="bar-group">
+        <div class="bar-head"><span>Оперативная память (RAM)</span><span>11.4 / 31.6 ГБ (36%)</span></div>
+        <div class="bar-track"><div class="bar-fill" style="width:36.1%;background:#7c6cff;"></div></div>
+      </div>
+      <div class="bar-group">
+        <div class="bar-head"><span>Системный накопитель C:</span><span>свободно 1145.7 из 1906.6 ГБ</span></div>
+        <div class="bar-track"><div class="bar-fill" style="width:39.9%;background:#34d399;"></div></div>
+      </div>
+    </div>
+  </section>
+
+  <section class="card">
+    <h2>Аппаратная конфигурация и микрокод</h2>
+    <table>
+      <tbody>
+        <tr><td class="k">Операционная система</td><td>Windows 11 (26200)</td></tr>
+        <tr><td class="k">Процессор (CPU)</td><td><strong>AMD Ryzen 7 9800X3D 8-Core Processor</strong></td></tr>
+        <tr><td class="k">Ревизия микрокода</td><td>Микрокод: 0xB40403B (процессор не подвержен проблеме Intel Vmin Shift).</td></tr>
+        <tr><td class="k">Материнская плата и BIOS</td><td>Gigabyte Technology Co., Ltd. X870 GAMING X WIFI7 (BIOS: F13)</td></tr>
+        <tr><td class="k">Видеоадаптер (GPU)</td><td>NVIDIA GeForce RTX 4060 (драйвер: 621.40 (WDDM 32.0.16.2140))</td></tr>
+        <tr><td class="k">Самодиагностика S.M.A.R.T.</td><td>KINGSTON SKC3000D2048G [OK]</td></tr>
+        <tr><td class="k">Энергоэффективность и ресурс</td><td>Стационарный ПК (питание от сети AC) • Защита ресурса SSD TRIM: Активна</td></tr>
+        <tr><td class="k">Системный таймер ядра (ntdll)</td><td>0.500 мс (Высокоточный режим ядра (0.500 мс) — минимальная задержка планировщика для САПР, аудио и игр)</td></tr>
+        <tr><td class="k">Время загрузки ОС (Event ID 100)</td><td>9.2 сек</td></tr>
+        <tr><td class="k">Игровой и графический профиль</td><td>100 Гц • Питание: Сбалансированная • HAGS: Выкл • Game Mode: Выкл</td></tr>
+      </tbody>
+    </table>
+  </section>
+
+  
+
+  <section class="card">
+    <h2>Аудит информационной безопасности и целостности процессов</h2>
+    <table>
+      <thead><tr><th>Защитный механизм</th><th>Статус</th><th>Оценка</th></tr></thead>
+      <tbody><tr><td>Контроль учётных записей (UAC)</td><td>Включён</td><td><span class="badge badge-ok">Норма</span></td></tr><tr><td>Удалённый рабочий стол (RDP)</td><td>Отключён (безопасно)</td><td><span class="badge badge-ok">Норма</span></td></tr><tr><td>Защита в реальном времени (Defender)</td><td>Отключена</td><td><span class="badge badge-warn">Риск</span></td></tr><tr><td>Брандмауэр Windows (Firewall)</td><td>Включён во всех профилях</td><td><span class="badge badge-ok">Норма</span></td></tr><tr><td>Аппаратная защита (Secure Boot / TPM)</td><td>Secure Boot: False | TPM: True</td><td><span class="badge badge-warn">Риск</span></td></tr></tbody>
+    </table>
+    <h3>Контроль подмены системных процессов (Process Masquerading)</h3>
+    <p class="ok-note">Подмены системных служб и процессов-мимикрий (MITRE T1036) не обнаружено.</p>
+    <div class="meta" style="margin-top:10px;">
+      Записей автозагрузки: <strong>13</strong> •
+      Пользовательских правил в hosts: <strong>3</strong> •
+      Последнее обновление ОС: <strong>12/13/2026 00:00:00</strong>
+    </div>
+  </section>
+
+  <section class="card"><h2>Журнал сбоев и краш-репортов (Minidump / WER)</h2><table><thead><tr><th>Источник</th><th>Модуль / Приложение</th><th>Тип события</th></tr></thead><tbody><tr><td>WER</td><td>Windows Explorer (модуль: Taskbar.View.dll)</td><td>APPCRASH</td></tr><tr><td>WER</td><td>Variable_dump (модуль: mscorlib)</td><td>CLR20r3</td></tr></tbody></table></section>
+
+  <footer>Автономный диагностический отчёт SysPulse (Rust System Diagnostic &amp; Security Suite)</footer>
+</div>
+</body>
+</html>
