@@ -37,6 +37,13 @@ pub struct PingDiagnostics {
     pub verdict: String,
 }
 
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct NetworkAdapterDump {
+    pub collected_at: String,
+    pub warnings: Vec<String>,
+    pub full_text: String,
+}
+
 #[repr(C)]
 struct MibTcpRowOwnerPid {
     dw_state: u32,
@@ -282,5 +289,189 @@ fn measure_ping(host: &str) -> (Option<f64>, Option<f64>, u32) {
     };
     let loss = ((4usize.saturating_sub(times.len())) * 25) as u32;
     (Some((avg * 10.0).round() / 10.0), jitter, loss)
+}
+
+pub fn analyze_vpn_dump_warnings(
+    proxy_enabled: bool,
+    proxy_server: &str,
+    winhttp_has_proxy: bool,
+    nrpt_count: usize,
+    default_routes_count: usize,
+    vpn_adapters: &[String],
+) -> Vec<String> {
+    let mut warnings = Vec::new();
+    if proxy_enabled {
+        let srv = if proxy_server.trim().is_empty() {
+            "не указан"
+        } else {
+            proxy_server.trim()
+        };
+        warnings.push(format!(
+            "Включён системный прокси WinINET (ProxyEnable=1, сервер: {}). После удаления VPN это часто блокирует выход в сеть.",
+            srv
+        ));
+    }
+    if winhttp_has_proxy {
+        warnings.push(
+            "Обнаружен системный прокси WinHTTP (не Direct Access). Сброс: netsh winhttp reset proxy."
+                .to_string(),
+        );
+    }
+    if nrpt_count > 0 {
+        warnings.push(format!(
+            "Найдены правила DNS NRPT ({} шт.) — часто остаются от VPN и ломают разрешение доменов.",
+            nrpt_count
+        ));
+    }
+    if default_routes_count > 1 {
+        warnings.push(format!(
+            "Обнаружено {} маршрутов по умолчанию (0.0.0.0/0) — возможен конфликт метрик/шлюзов после VPN.",
+            default_routes_count
+        ));
+    }
+    if !vpn_adapters.is_empty() {
+        warnings.push(format!(
+            "Найдены виртуальные/VPN-адаптеры ({} шт.): {}",
+            vpn_adapters.len(),
+            vpn_adapters.join(", ")
+        ));
+    }
+    warnings
+}
+
+pub fn collect_network_adapter_dump() -> NetworkAdapterDump {
+    let collected_at = chrono::Local::now().format("%Y-%m-%d %H:%M:%S").to_string();
+
+    let diag_script = r#"
+$ie = Get-ItemProperty -Path 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Internet Settings' -ErrorAction SilentlyContinue
+$pe = if ($ie.ProxyEnable -eq 1) { '1' } else { '0' }
+$ps = if ($ie.ProxyServer) { "$($ie.ProxyServer)" } else { '' }
+$wh = (netsh winhttp show proxy 2>$null | Out-String)
+$whp = if ($wh -match 'Direct access|Прямой доступ|без прокси') { '0' } elseif ($wh -match 'Proxy Server|Прокси-сервер') { '1' } else { '0' }
+$nrpt = @(Get-DnsClientNrptRule -ErrorAction SilentlyContinue).Count
+$defRoutes = @(Get-NetRoute -DestinationPrefix '0.0.0.0/0' -ErrorAction SilentlyContinue).Count
+$vpns = @(Get-NetAdapter -ErrorAction SilentlyContinue | Where-Object {
+    ($_.Name -match 'VPN|WireGuard|Wintun|TAP|TUN|Tailscale|Amnezia|OpenVPN|ZeroTier|Radmin|sing-box|Mihomo|Clash') -or
+    ($_.InterfaceDescription -match 'VPN|WireGuard|Wintun|TAP|TUN|Tailscale|Amnezia|OpenVPN|ZeroTier|Radmin|Virtual|Tunnel')
+} | ForEach-Object { "$($_.Name) [$($_.Status)]" }) -join '|'
+Write-Output "PE=$pe"
+Write-Output "PS=$ps"
+Write-Output "WHP=$whp"
+Write-Output "NRPT=$nrpt"
+Write-Output "DEFR=$defRoutes"
+Write-Output "VPNS=$vpns"
+"#;
+
+    let diag_raw = run_powershell(diag_script).unwrap_or_default();
+    let mut proxy_enabled = false;
+    let mut proxy_server = String::new();
+    let mut winhttp_has_proxy = false;
+    let mut nrpt_count = 0usize;
+    let mut default_routes_count = 0usize;
+    let mut vpn_adapters: Vec<String> = Vec::new();
+
+    for line in diag_raw.lines() {
+        if let Some(v) = line.strip_prefix("PE=") {
+            proxy_enabled = v.trim() == "1";
+        } else if let Some(v) = line.strip_prefix("PS=") {
+            proxy_server = v.trim().to_string();
+        } else if let Some(v) = line.strip_prefix("WHP=") {
+            winhttp_has_proxy = v.trim() == "1";
+        } else if let Some(v) = line.strip_prefix("NRPT=") {
+            nrpt_count = v.trim().parse().unwrap_or(0);
+        } else if let Some(v) = line.strip_prefix("DEFR=") {
+            default_routes_count = v.trim().parse().unwrap_or(0);
+        } else if let Some(v) = line.strip_prefix("VPNS=") {
+            vpn_adapters = v
+                .split('|')
+                .map(|s| s.trim())
+                .filter(|s| !s.is_empty())
+                .map(|s| s.to_string())
+                .collect();
+        }
+    }
+
+    let warnings = analyze_vpn_dump_warnings(
+        proxy_enabled,
+        &proxy_server,
+        winhttp_has_proxy,
+        nrpt_count,
+        default_routes_count,
+        &vpn_adapters,
+    );
+
+    let dump_script = r#"
+$ErrorActionPreference = 'SilentlyContinue'
+$w = 180
+Write-Output "=== 1. СЕТЕВЫЕ АДАПТЕРЫ (Get-NetAdapter) ==="
+(Get-NetAdapter | Sort-Object ifIndex | Format-Table ifIndex, Name, Status, LinkSpeed, MacAddress, InterfaceDescription -AutoSize | Out-String -Width $w).Trim()
+
+Write-Output "`n=== 2. IP-КОНФИГУРАЦИЯ, ШЛЮЗЫ И DNS (Get-NetIPConfiguration) ==="
+(Get-NetIPConfiguration -Detailed | Out-String -Width $w).Trim()
+
+Write-Output "`n=== 3. DNS-СЕРВЕРЫ И ПОЛИТИКИ NRPT (Get-DnsClientServerAddress / NRPT) ==="
+(Get-DnsClientServerAddress | Where-Object { $_.ServerAddresses.Count -gt 0 } | Format-Table InterfaceIndex, InterfaceAlias, AddressFamily, ServerAddresses -AutoSize | Out-String -Width $w).Trim()
+$nrptRules = Get-DnsClientNrptRule
+if ($nrptRules) {
+    Write-Output "`n[NRPT Rules]:"
+    ($nrptRules | Format-List Namespace, NameServers, DirectAccessEnabled, Comment | Out-String -Width $w).Trim()
+} else {
+    Write-Output "`n[NRPT Rules]: отсутствуют (чисто)"
+}
+
+Write-Output "`n=== 4. СИСТЕМНЫЙ ПРОКСИ (WinINET + WinHTTP) ==="
+$ie = Get-ItemProperty -Path 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Internet Settings'
+Write-Output "WinINET ProxyEnable: $($ie.ProxyEnable)"
+Write-Output "WinINET ProxyServer: $($ie.ProxyServer)"
+Write-Output "WinINET ProxyOverride: $($ie.ProxyOverride)"
+Write-Output "WinINET AutoConfigURL: $($ie.AutoConfigURL)"
+Write-Output "`n[WinHTTP]:"
+(netsh winhttp show proxy | Out-String).Trim()
+
+Write-Output "`n=== 5. ТАБЛИЦА МАРШРУТИЗАЦИИ IPv4 (Get-NetRoute) ==="
+(Get-NetRoute -AddressFamily IPv4 | Sort-Object RouteMetric, DestinationPrefix | Format-Table ifIndex, DestinationPrefix, NextHop, RouteMetric, InterfaceMetric, Publish -AutoSize | Out-String -Width $w).Trim()
+
+Write-Output "`n=== 6. ИНТЕРФЕЙСЫ И MTU (netsh interface ipv4 show interfaces) ==="
+(netsh interface ipv4 show interfaces | Out-String).Trim()
+
+Write-Output "`n=== 7. ГЛОБАЛЬНЫЕ ПАРАМЕТРЫ TCP/IP (netsh int tcp show global) ==="
+(netsh int tcp show global | Out-String).Trim()
+"#;
+
+    let body = run_powershell(dump_script).unwrap_or_else(|e| format!("Ошибка сбора дампа: {}", e));
+    let header = format!(
+        "# Полный дамп сетевых адаптеров и настроек Windows (SysPulse)\n# Время снятия: {}\n\n",
+        collected_at
+    );
+
+    NetworkAdapterDump {
+        collected_at,
+        warnings,
+        full_text: format!("{}{}", header, body.trim()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn detects_broken_vpn_proxy_and_nrpt_warnings() {
+        let w = analyze_vpn_dump_warnings(
+            true,
+            "127.0.0.1:10808",
+            true,
+            2,
+            2,
+            &["Wintun [Up]".to_string()],
+        );
+        assert_eq!(w.len(), 5);
+        assert!(w[0].contains("127.0.0.1:10808"));
+        assert!(w[2].contains("NRPT"));
+        assert!(w[3].contains("0.0.0.0/0"));
+
+        let clean = analyze_vpn_dump_warnings(false, "", false, 0, 1, &[]);
+        assert!(clean.is_empty());
+    }
 }
 

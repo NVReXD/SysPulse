@@ -17,8 +17,8 @@ use crate::i18n::{Lang, tr};
 use crate::logger;
 use crate::logs_crash::{CrashReport, LogSummary, analyze_log_file, inspect_crash_report, scan_crash_reports};
 use crate::net_monitor::{
-    NetEvent, PingDiagnostics, SocketRow, diff_socket_events, flush_dns_cache,
-    run_ping_diagnostics, snapshot_sockets,
+    NetEvent, NetworkAdapterDump, PingDiagnostics, SocketRow, collect_network_adapter_dump,
+    diff_socket_events, flush_dns_cache, run_ping_diagnostics, snapshot_sockets,
 };
 use crate::recovery::{RecoveryAction, run_recovery_action};
 use crate::security::{
@@ -72,6 +72,7 @@ enum NetSubTab {
     Sockets,
     Events,
     PingDns,
+    AdapterDump,
 }
 
 #[derive(Debug, Clone)]
@@ -113,6 +114,7 @@ enum BgMsg {
     BenchJitterDone(SchedulerJitterResult),
     LiveGpuThermal(LiveGpuThermalSample),
     PingDone(PingDiagnostics),
+    NetDumpDone(NetworkAdapterDump),
     FileCheckDone(Result<FileCheckResult, String>),
     WarningVtDone {
         idx: usize,
@@ -193,6 +195,8 @@ pub struct SysPulseApp {
     net_ping: Option<PingDiagnostics>,
     net_ping_busy: bool,
     net_dns_msg: String,
+    net_dump: Option<NetworkAdapterDump>,
+    net_dump_busy: bool,
 
     demo_mode_active: bool,
     hwnd: Option<isize>,
@@ -292,6 +296,8 @@ impl SysPulseApp {
             net_ping: None,
             net_ping_busy: false,
             net_dns_msg: String::new(),
+            net_dump: None,
+            net_dump_busy: false,
             demo_mode_active: false,
             hwnd,
             pending_frame_sync: 6,
@@ -495,6 +501,18 @@ impl SysPulseApp {
                     self.net_ping_busy = false;
                     logger::log_action("NET", &format!("Пинг-тест завершён: {}", p.verdict));
                     self.net_ping = Some(p);
+                }
+                BgMsg::NetDumpDone(d) => {
+                    self.net_dump_busy = false;
+                    logger::log_action(
+                        "NET",
+                        &format!(
+                            "Снят полный дамп сетевых адаптеров ({} байт, предупреждений VPN: {})",
+                            d.full_text.len(),
+                            d.warnings.len()
+                        ),
+                    );
+                    self.net_dump = Some(d);
                 }
                 BgMsg::FileCheckDone(res) => match res {
                     Ok(r) => {
@@ -2587,6 +2605,9 @@ impl SysPulseApp {
             if chip(ui, tr(lang, "Пинг / Джиттер и DNS", "Ping / Jitter & DNS"), self.net_subtab == NetSubTab::PingDns).clicked() {
                 self.net_subtab = NetSubTab::PingDns;
             }
+            if chip(ui, tr(lang, "Дамп адаптеров (VPN)", "Adapter Dump (VPN)"), self.net_subtab == NetSubTab::AdapterDump).clicked() {
+                self.net_subtab = NetSubTab::AdapterDump;
+            }
             ui.checkbox(&mut self.net_auto_refresh, tr(lang, "Автообновление (0.5с)", "Auto-refresh (0.5s)"));
             if ui.button(with_icon(icons::REFRESH, tr(lang, "Обновить", "Refresh"))).clicked() {
                 self.refresh_network_now();
@@ -2735,6 +2756,111 @@ impl SysPulseApp {
                             p.external_host, p.external_avg_ms, p.external_jitter_ms, p.external_loss_pct
                         ));
                         ui.strong(&p.verdict);
+                    }
+                });
+            }
+            NetSubTab::AdapterDump => {
+                card_frame(mode).show(ui, |ui| {
+                    ui.heading(tr(
+                        lang,
+                        "Полный дамп сетевых адаптеров и настроек (диагностика после VPN)",
+                        "Full Network Adapter & Routing Dump (VPN Diagnostics)",
+                    ));
+                    ui.label(
+                        RichText::new(tr(
+                            lang,
+                            "Собирает адаптеры, IP/DNS, правила NRPT, системный прокси WinINET/WinHTTP, таблицу маршрутизации, MTU и параметры TCP/IP (только чтение).",
+                            "Collects adapters, IP/DNS, NRPT rules, WinINET/WinHTTP proxy, routing table, MTU and TCP/IP global settings (read-only).",
+                        ))
+                        .size(13.0)
+                        .color(Color32::from_rgb(148, 163, 184)),
+                    );
+                    ui.add_space(6.0);
+
+                    ui.horizontal_wrapped(|ui| {
+                        if ui
+                            .add_enabled(
+                                !self.net_dump_busy,
+                                egui::Button::new(if self.net_dump_busy {
+                                    tr(lang, "Сбор дампа сети...", "Collecting dump...")
+                                } else {
+                                    tr(lang, "Снять полный дамп сети", "Collect Full Network Dump")
+                                }),
+                            )
+                            .clicked()
+                        {
+                            self.net_dump_busy = true;
+                            logger::log_action("NET", "Запущен сбор полного дампа сетевых адаптеров");
+                            let tx = self.bg_tx.clone();
+                            thread::spawn(move || {
+                                let _ = tx.send(BgMsg::NetDumpDone(collect_network_adapter_dump()));
+                            });
+                        }
+
+                        if let Some(d) = self.net_dump.clone() {
+                            if ui.button(tr(lang, "Копировать дамп", "Copy Dump")).clicked() {
+                                ui.ctx().copy_text(d.full_text.clone());
+                                self.set_toast(tr(lang, "Полный дамп сети скопирован в буфер!", "Network dump copied!"));
+                            }
+                            if ui.button(tr(lang, "Сохранить в файл (.txt)", "Save to File (.txt)")).clicked() {
+                                if let Some(path) = rfd::FileDialog::new()
+                                    .set_file_name("syspulse_network_dump.txt")
+                                    .add_filter("Text", &["txt"])
+                                    .save_file()
+                                {
+                                    if fs::write(&path, &d.full_text).is_ok() {
+                                        self.set_toast(format!("Дамп сети сохранён: {}", path.display()));
+                                    }
+                                }
+                            }
+                        }
+                    });
+
+                    if let Some(d) = self.net_dump.clone() {
+                        ui.add_space(8.0);
+                        if d.warnings.is_empty() {
+                            ui.colored_label(
+                                Color32::from_rgb(34, 197, 94),
+                                tr(
+                                    lang,
+                                    "Признаков зависшего прокси, правил NRPT или конфликта шлюзов не обнаружено.",
+                                    "No lingering proxy, NRPT rules, or default gateway conflicts detected.",
+                                ),
+                            );
+                        } else {
+                            ui.colored_label(
+                                Color32::from_rgb(251, 191, 36),
+                                tr(lang, "Обнаружены возможные следы/конфликты VPN:", "Possible VPN leftovers/conflicts detected:"),
+                            );
+                            for w in &d.warnings {
+                                ui.colored_label(Color32::from_rgb(251, 191, 36), format!("• {}", w));
+                            }
+                        }
+
+                        ui.add_space(6.0);
+                        let p = palette();
+                        Frame::new()
+                            .fill(p.surface_hi)
+                            .stroke(Stroke::new(1.0_f32, p.border))
+                            .corner_radius(CornerRadius::same(10))
+                            .inner_margin(Margin::same(10))
+                            .show(ui, |ui| {
+                                ScrollArea::both()
+                                    .id_salt("net_adapter_dump_scroll")
+                                    .max_height(360.0)
+                                    .auto_shrink([false, false])
+                                    .scroll_bar_visibility(
+                                        egui::scroll_area::ScrollBarVisibility::AlwaysVisible,
+                                    )
+                                    .show(ui, |ui| {
+                                        ui.add(
+                                            egui::Label::new(
+                                                RichText::new(&d.full_text).monospace().size(12.5),
+                                            )
+                                            .selectable(true),
+                                        );
+                                    });
+                            });
                     }
                 });
             }
