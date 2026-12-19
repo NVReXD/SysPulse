@@ -451,6 +451,94 @@ Write-Output "`n=== 7. ГЛОБАЛЬНЫЕ ПАРАМЕТРЫ TCP/IP (netsh int
     }
 }
 
+pub fn extract_remote_ip(remote_addr: &str) -> &str {
+    let trimmed = remote_addr.trim();
+    if let Some(rest) = trimmed.strip_prefix('[') {
+        rest.split(']').next().unwrap_or(trimmed)
+    } else {
+        trimmed.rsplit_once(':').map(|(ip, _)| ip).unwrap_or(trimmed)
+    }
+}
+
+fn is_meaningful_remote_ip(ip: &str) -> bool {
+    !ip.is_empty() && ip != "*" && ip != "0.0.0.0" && ip != "::"
+}
+
+fn csv_escape(s: &str) -> String {
+    if s.contains(';') || s.contains('"') || s.contains('\n') {
+        format!("\"{}\"", s.replace('"', "\"\""))
+    } else {
+        s.to_string()
+    }
+}
+
+pub fn format_sockets_table_csv(rows: &[SocketRow]) -> String {
+    let mut out = String::from("Процесс;PID;Протокол;IP;Удалённый адрес;Локальный адрес;Состояние;Область\n");
+    for r in rows {
+        let ip = extract_remote_ip(&r.remote_addr);
+        out.push_str(&format!(
+            "{};{};{};{};{};{};{};{}\n",
+            csv_escape(&r.process_name),
+            r.pid,
+            csv_escape(&r.protocol),
+            csv_escape(ip),
+            csv_escape(&r.remote_addr),
+            csv_escape(&r.local_addr),
+            csv_escape(&r.state),
+            csv_escape(&r.scope),
+        ));
+    }
+    out
+}
+
+pub fn format_sockets_table_txt(rows: &[SocketRow]) -> String {
+    use std::collections::{BTreeMap, BTreeSet};
+
+    let mut grouped: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    let mut all_ips: BTreeSet<String> = BTreeSet::new();
+    for r in rows {
+        let entry = grouped.entry(r.process_name.clone()).or_default();
+        let ip = extract_remote_ip(&r.remote_addr);
+        if is_meaningful_remote_ip(ip) {
+            entry.insert(ip.to_string());
+            all_ips.insert(ip.to_string());
+        }
+    }
+
+    let mut out = String::new();
+    out.push_str(&format!(
+        "# Экспорт активных сокетов SysPulse ({})\n",
+        chrono::Local::now().format("%Y-%m-%d %H:%M:%S")
+    ));
+    out.push_str(&format!(
+        "# Процессов: {} | Соединений: {} | Уникальных удалённых IP: {}\n\n",
+        grouped.len(),
+        rows.len(),
+        all_ips.len()
+    ));
+
+    out.push_str("## Сводка по процессам (уникальные IP-адреса)\n");
+    for (proc_name, ips) in &grouped {
+        if ips.is_empty() {
+            out.push_str(&format!("- {}: (нет удалённых IP)\n", proc_name));
+        } else {
+            let list: Vec<&str> = ips.iter().map(|s| s.as_str()).collect();
+            out.push_str(&format!("- {}: {}\n", proc_name, list.join(", ")));
+        }
+    }
+
+    out.push_str("\n## Подробная таблица соединений\n");
+    out.push_str("| Процесс | Протокол | Удалённый адрес (IP:порт) | Локальный адрес | Состояние | Область |\n");
+    out.push_str("| :--- | :---: | :--- | :--- | :--- | :---: |\n");
+    for r in rows {
+        out.push_str(&format!(
+            "| {} | {} | {} | {} | {} | {} |\n",
+            r.process_name, r.protocol, r.remote_addr, r.local_addr, r.state, r.scope
+        ));
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -472,6 +560,59 @@ mod tests {
 
         let clean = analyze_vpn_dump_warnings(false, "", false, 0, 1, &[]);
         assert!(clean.is_empty());
+    }
+
+    #[test]
+    fn formats_sockets_export_csv_and_txt_grouped() {
+        let rows = vec![
+            SocketRow {
+                protocol: "TCP".into(),
+                pid: 1234,
+                process_name: "steam.exe".into(),
+                local_addr: "192.168.1.10:50000".into(),
+                remote_addr: "162.254.196.67:27018".into(),
+                state: "ESTABLISHED".into(),
+                scope: "WAN".into(),
+            },
+            SocketRow {
+                protocol: "TCP".into(),
+                pid: 1234,
+                process_name: "steam.exe".into(),
+                local_addr: "192.168.1.10:50001".into(),
+                remote_addr: "162.254.196.67:443".into(),
+                state: "ESTABLISHED".into(),
+                scope: "WAN".into(),
+            },
+            SocketRow {
+                protocol: "TCP".into(),
+                pid: 5678,
+                process_name: "discord.exe".into(),
+                local_addr: "192.168.1.10:51000".into(),
+                remote_addr: "[2606:4700::1]:443".into(),
+                state: "ESTABLISHED".into(),
+                scope: "WAN".into(),
+            },
+            SocketRow {
+                protocol: "UDP".into(),
+                pid: 5678,
+                process_name: "discord.exe".into(),
+                local_addr: "0.0.0.0:50005".into(),
+                remote_addr: "*:*".into(),
+                state: "UDP".into(),
+                scope: "LAN".into(),
+            },
+        ];
+
+        let csv = format_sockets_table_csv(&rows);
+        assert!(csv.starts_with("Процесс;PID;Протокол;IP;Удалённый адрес;"));
+        assert!(csv.contains("steam.exe;1234;TCP;162.254.196.67;162.254.196.67:27018;"));
+        assert!(csv.contains("discord.exe;5678;TCP;2606:4700::1;[2606:4700::1]:443;"));
+
+        let txt = format_sockets_table_txt(&rows);
+        assert!(txt.contains("steam.exe: 162.254.196.67"));
+        assert!(txt.contains("discord.exe: 2606:4700::1"));
+        assert!(txt.contains("| steam.exe"));
+        assert!(!txt.contains("discord.exe: *"));
     }
 }
 

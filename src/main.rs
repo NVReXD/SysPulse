@@ -9,6 +9,7 @@ mod i18n;
 mod logger;
 mod logs_crash;
 mod net_monitor;
+mod processes;
 mod recovery;
 mod security;
 mod settings;

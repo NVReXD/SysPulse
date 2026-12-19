@@ -35,6 +35,10 @@ fn default_ui_scale() -> f32 {
     1.0
 }
 
+fn default_true() -> bool {
+    true
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AppSettings {
     pub lang: Lang,
@@ -53,6 +57,13 @@ pub struct AppSettings {
     pub accent: AccentPreset,
     #[serde(default)]
     pub custom_titlebar: bool,
+
+    #[serde(default)]
+    pub custom_theme: String,
+    #[serde(default = "default_true")]
+    pub animations_enabled: bool,
+    #[serde(default)]
+    pub animations_prompted: bool,
 }
 
 impl Default for AppSettings {
@@ -77,6 +88,9 @@ impl Default for AppSettings {
             liquid_glass: false,
             accent: AccentPreset::Indigo,
             custom_titlebar: false,
+            custom_theme: String::new(),
+            animations_enabled: true,
+            animations_prompted: false,
         }
     }
 }
@@ -124,6 +138,12 @@ impl SettingsService {
 
     pub fn snapshots_dir(&self) -> PathBuf {
         let d = self.base_dir.join("snapshots");
+        let _ = fs::create_dir_all(&d);
+        d
+    }
+
+    pub fn themes_dir(&self) -> PathBuf {
+        let d = self.base_dir.join("themes");
         let _ = fs::create_dir_all(&d);
         d
     }

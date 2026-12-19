@@ -4,8 +4,10 @@ use eframe::egui::{
     self, Color32, CornerRadius, FontData, FontDefinitions, FontFamily, FontId, Frame, Margin, Shadow,
     Stroke, TextStyle, Visuals,
 };
+use serde::{Deserialize, Serialize};
 use std::fs;
-use std::sync::Arc;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, OnceLock, RwLock};
 use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 
 static DARK: AtomicBool = AtomicBool::new(true);
@@ -13,6 +15,232 @@ static GLASS: AtomicBool = AtomicBool::new(false);
 static BACKDROP_OK: AtomicBool = AtomicBool::new(false);
 static ICONS_OK: AtomicBool = AtomicBool::new(false);
 static ACCENT_ID: AtomicU8 = AtomicU8::new(0);
+static ANIMATIONS_ON: AtomicBool = AtomicBool::new(true);
+
+pub fn set_animations_enabled(enabled: bool) {
+    ANIMATIONS_ON.store(enabled, Ordering::Relaxed);
+}
+
+pub fn animations_enabled() -> bool {
+    ANIMATIONS_ON.load(Ordering::Relaxed)
+}
+static CUSTOM_PALETTE: OnceLock<RwLock<Option<CustomThemeDef>>> = OnceLock::new();
+
+fn custom_palette_store() -> &'static RwLock<Option<CustomThemeDef>> {
+    CUSTOM_PALETTE.get_or_init(|| RwLock::new(None))
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CustomThemeDef {
+    pub name: String,
+    #[serde(default = "default_true")]
+    pub is_dark: bool,
+    pub bg: String,
+    pub sidebar: String,
+    pub surface: String,
+    pub surface_hi: String,
+    pub border: String,
+    pub text: String,
+    pub text_dim: String,
+    pub accent: String,
+    #[serde(default = "default_success")]
+    pub success: String,
+    #[serde(default = "default_warning")]
+    pub warning: String,
+    #[serde(default = "default_danger")]
+    pub danger: String,
+}
+
+fn default_true() -> bool { true }
+fn default_success() -> String { "#34d399".into() }
+fn default_warning() -> String { "#fbbf24".into() }
+fn default_danger() -> String { "#f87171".into() }
+
+pub fn parse_hex_color(hex: &str) -> Option<Color32> {
+    let s = hex.trim().trim_start_matches('#');
+    match s.len() {
+        6 => {
+            let r = u8::from_str_radix(&s[0..2], 16).ok()?;
+            let g = u8::from_str_radix(&s[2..4], 16).ok()?;
+            let b = u8::from_str_radix(&s[4..6], 16).ok()?;
+            Some(Color32::from_rgb(r, g, b))
+        }
+        8 => {
+            let r = u8::from_str_radix(&s[0..2], 16).ok()?;
+            let g = u8::from_str_radix(&s[2..4], 16).ok()?;
+            let b = u8::from_str_radix(&s[4..6], 16).ok()?;
+            let a = u8::from_str_radix(&s[6..8], 16).ok()?;
+            Some(Color32::from_rgba_unmultiplied(r, g, b, a))
+        }
+        _ => None,
+    }
+}
+
+fn contrast_on(c: Color32) -> Color32 {
+    let lum = 0.299 * c.r() as f32 + 0.587 * c.g() as f32 + 0.114 * c.b() as f32;
+    if lum > 155.0 { Color32::from_rgb(15, 23, 42) } else { Color32::WHITE }
+}
+
+pub fn builtin_theme_presets() -> Vec<(&'static str, CustomThemeDef)> {
+    vec![
+        (
+            "builtin:catppuccin_mocha",
+            CustomThemeDef {
+                name: "Catppuccin Mocha".into(),
+                is_dark: true,
+                bg: "#1e1e2e".into(),
+                sidebar: "#181825".into(),
+                surface: "#25263a".into(),
+                surface_hi: "#313244".into(),
+                border: "#45475a".into(),
+                text: "#cdd6f4".into(),
+                text_dim: "#a6adc8".into(),
+                accent: "#cba6f7".into(),
+                success: "#a6e3a1".into(),
+                warning: "#f9e2af".into(),
+                danger: "#f38ba8".into(),
+            },
+        ),
+        (
+            "builtin:tokyo_night",
+            CustomThemeDef {
+                name: "Tokyo Night".into(),
+                is_dark: true,
+                bg: "#1a1b26".into(),
+                sidebar: "#16161e".into(),
+                surface: "#202333".into(),
+                surface_hi: "#292e42".into(),
+                border: "#3b4261".into(),
+                text: "#c0caf5".into(),
+                text_dim: "#9aa5ce".into(),
+                accent: "#7aa2f7".into(),
+                success: "#9ece6a".into(),
+                warning: "#e0af68".into(),
+                danger: "#f7768e".into(),
+            },
+        ),
+        (
+            "builtin:nord",
+            CustomThemeDef {
+                name: "Nord".into(),
+                is_dark: true,
+                bg: "#242933".into(),
+                sidebar: "#1e222a".into(),
+                surface: "#2e3440".into(),
+                surface_hi: "#3b4252".into(),
+                border: "#4c566a".into(),
+                text: "#eceff4".into(),
+                text_dim: "#aeb7c6".into(),
+                accent: "#88c0d0".into(),
+                success: "#a3be8c".into(),
+                warning: "#ebcb8b".into(),
+                danger: "#bf616a".into(),
+            },
+        ),
+        (
+            "builtin:oled_black",
+            CustomThemeDef {
+                name: "OLED Black".into(),
+                is_dark: true,
+                bg: "#000000".into(),
+                sidebar: "#050508".into(),
+                surface: "#0d0f14".into(),
+                surface_hi: "#171a22".into(),
+                border: "#262b38".into(),
+                text: "#f1f5f9".into(),
+                text_dim: "#94a3b8".into(),
+                accent: "#38bdf8".into(),
+                success: "#34d399".into(),
+                warning: "#fbbf24".into(),
+                danger: "#fb7185".into(),
+            },
+        ),
+        (
+            "builtin:light_frost",
+            CustomThemeDef {
+                name: "Light Frost".into(),
+                is_dark: false,
+                bg: "#eef2f9".into(),
+                sidebar: "#f7f9fc".into(),
+                surface: "#ffffff".into(),
+                surface_hi: "#e3e8f2".into(),
+                border: "#cbd5e1".into(),
+                text: "#0f172a".into(),
+                text_dim: "#475569".into(),
+                accent: "#4f46e5".into(),
+                success: "#059669".into(),
+                warning: "#b45309".into(),
+                danger: "#dc2626".into(),
+            },
+        ),
+    ]
+}
+
+pub fn set_custom_theme(def: Option<CustomThemeDef>) {
+    if let Some(d) = &def {
+        DARK.store(d.is_dark, Ordering::Relaxed);
+    }
+    if let Ok(mut guard) = custom_palette_store().write() {
+        *guard = def;
+    }
+}
+
+pub fn load_custom_themes(dir: &Path) -> Vec<(String, CustomThemeDef)> {
+    let mut out = Vec::new();
+    let Ok(entries) = fs::read_dir(dir) else {
+        return out;
+    };
+    for e in entries.flatten() {
+        let p = e.path();
+        if p.extension().and_then(|s| s.to_str()).map(|s| s.eq_ignore_ascii_case("json")).unwrap_or(false) {
+            if let Ok(raw) = fs::read_to_string(&p) {
+                if let Ok(def) = serde_json::from_str::<CustomThemeDef>(&raw) {
+                    if let Some(fname) = p.file_name().and_then(|s| s.to_str()) {
+                        out.push((fname.to_string(), def));
+                    }
+                }
+            }
+        }
+    }
+    out.sort_by(|a, b| a.1.name.to_lowercase().cmp(&b.1.name.to_lowercase()));
+    out
+}
+
+pub fn resolve_custom_theme(id: &str, themes_dir: &Path) -> Option<CustomThemeDef> {
+    if id.trim().is_empty() {
+        return None;
+    }
+    if let Some((_, def)) = builtin_theme_presets().into_iter().find(|(k, _)| *k == id) {
+        return Some(def);
+    }
+    load_custom_themes(themes_dir)
+        .into_iter()
+        .find(|(fname, _)| fname == id)
+        .map(|(_, def)| def)
+}
+
+pub fn write_example_theme(dir: &Path) -> Option<PathBuf> {
+    let _ = fs::create_dir_all(dir);
+    let path = dir.join("example_dracula.json");
+    let def = CustomThemeDef {
+        name: "Dracula (пример)".into(),
+        is_dark: true,
+        bg: "#282a36".into(),
+        sidebar: "#21222c".into(),
+        surface: "#303241".into(),
+        surface_hi: "#44475a".into(),
+        border: "#6272a4".into(),
+        text: "#f8f8f2".into(),
+        text_dim: "#bd93f9".into(),
+        accent: "#ff79c6".into(),
+        success: "#50fa7b".into(),
+        warning: "#f1fa8c".into(),
+        danger: "#ff5555".into(),
+    };
+    let json = serde_json::to_string_pretty(&def).ok()?;
+    fs::write(&path, json).ok()?;
+    Some(path)
+}
 
 pub mod icons {
     pub const CLEAN: char = '\u{E74D}';
@@ -21,6 +249,7 @@ pub mod icons {
     pub const LOGS: char = '\u{E8A5}';
     pub const SHIELD: char = '\u{EA18}';
     pub const GLOBE: char = '\u{E774}';
+    pub const PROCESS: char = '\u{E9F9}';
     pub const SETTINGS: char = '\u{E713}';
     pub const REFRESH: char = '\u{E72C}';
     pub const COPY: char = '\u{E8C8}';
@@ -91,13 +320,46 @@ pub fn set_accent_preset(preset: AccentPreset) {
 }
 
 pub fn palette() -> Palette {
-    let dark = DARK.load(Ordering::Relaxed);
     let glass = GLASS.load(Ordering::Relaxed);
 
     let a = if BACKDROP_OK.load(Ordering::Relaxed) { 150 } else { 228 };
+    let rgba = Color32::from_rgba_unmultiplied;
+
+    if let Ok(guard) = custom_palette_store().read() {
+        if let Some(def) = guard.as_ref() {
+            let bg = parse_hex_color(&def.bg).unwrap_or(Color32::from_rgb(18, 20, 30));
+            let sidebar = parse_hex_color(&def.sidebar).unwrap_or(bg);
+            let surface = parse_hex_color(&def.surface).unwrap_or(bg);
+            let surface_hi = parse_hex_color(&def.surface_hi).unwrap_or(surface);
+            let border = parse_hex_color(&def.border).unwrap_or(Color32::from_rgb(60, 66, 90));
+            let text = parse_hex_color(&def.text).unwrap_or(if def.is_dark { Color32::from_rgb(230, 234, 245) } else { Color32::from_rgb(17, 24, 39) });
+            let text_dim = parse_hex_color(&def.text_dim).unwrap_or(if def.is_dark { Color32::from_rgb(148, 163, 184) } else { Color32::from_rgb(71, 85, 105) });
+            let acc = parse_hex_color(&def.accent).unwrap_or(Color32::from_rgb(124, 108, 255));
+            let on_acc = contrast_on(acc);
+            let success = parse_hex_color(&def.success).unwrap_or(Color32::from_rgb(52, 211, 153));
+            let warning = parse_hex_color(&def.warning).unwrap_or(Color32::from_rgb(251, 191, 36));
+            let danger = parse_hex_color(&def.danger).unwrap_or(Color32::from_rgb(248, 113, 113));
+            return Palette {
+                bg: if glass { rgba(bg.r(), bg.g(), bg.b(), a) } else { bg },
+                sidebar: if glass { rgba(sidebar.r(), sidebar.g(), sidebar.b(), a.saturating_add(16)) } else { sidebar },
+                surface: if glass { rgba(surface.r(), surface.g(), surface.b(), if def.is_dark { 175 } else { 215 }) } else { surface },
+                surface_hi: if glass { rgba(surface_hi.r(), surface_hi.g(), surface_hi.b(), if def.is_dark { 195 } else { 230 }) } else { surface_hi },
+                border,
+                text,
+                text_dim,
+                accent: acc,
+                accent_soft: rgba(acc.r(), acc.g(), acc.b(), if def.is_dark { 48 } else { 36 }),
+                on_accent: on_acc,
+                success,
+                warning,
+                danger,
+            };
+        }
+    }
+
+    let dark = DARK.load(Ordering::Relaxed);
     let (acc, on_acc) = accent_color_for(current_accent_preset(), dark);
 
-    let rgba = Color32::from_rgba_unmultiplied;
     if dark {
         Palette {
             bg: if glass { rgba(8, 10, 20, a) } else { Color32::from_rgb(9, 11, 20) },
@@ -183,7 +445,12 @@ pub fn install_windows_fonts(ctx: &egui::Context) {
 }
 
 pub fn apply_theme(ctx: &egui::Context, mode: ThemeMode, glass: bool) {
-    DARK.store(mode == ThemeMode::Dark, Ordering::Relaxed);
+    let effective_dark = if let Ok(guard) = custom_palette_store().read() {
+        guard.as_ref().map(|d| d.is_dark).unwrap_or(mode == ThemeMode::Dark)
+    } else {
+        mode == ThemeMode::Dark
+    };
+    DARK.store(effective_dark, Ordering::Relaxed);
     GLASS.store(glass, Ordering::Relaxed);
     let p = palette();
 
@@ -202,19 +469,17 @@ pub fn apply_theme(ctx: &egui::Context, mode: ThemeMode, glass: bool) {
     style.spacing.menu_margin = Margin::same(8);
     style.spacing.window_margin = Margin::same(16);
 
-    let mut v = if mode == ThemeMode::Dark { Visuals::dark() } else { Visuals::light() };
+    let mut v = if effective_dark { Visuals::dark() } else { Visuals::light() };
+    v.dark_mode = effective_dark;
     v.panel_fill = p.bg;
     v.window_fill = if glass {
 
-        Color32::from_rgba_unmultiplied(p.surface_hi.r(), p.surface_hi.g(), p.surface_hi.b(), 245)
+        Color32::from_rgba_unmultiplied(p.surface_hi.r(), p.surface_hi.g(), p.surface_hi.b(), 248)
     } else {
         p.surface
     };
-    if glass && mode == ThemeMode::Dark {
-        v.window_fill = Color32::from_rgb(22, 26, 44);
-    }
     v.window_stroke = Stroke::new(1.0_f32, p.border);
-    v.extreme_bg_color = if mode == ThemeMode::Dark { Color32::from_rgb(10, 13, 24) } else { Color32::from_rgb(248, 250, 253) };
+    v.extreme_bg_color = if effective_dark { Color32::from_rgb(10, 13, 24) } else { Color32::from_rgb(248, 250, 253) };
     v.faint_bg_color = p.surface_hi;
     v.code_bg_color = p.surface_hi;
     v.hyperlink_color = p.accent;
@@ -224,8 +489,8 @@ pub fn apply_theme(ctx: &egui::Context, mode: ThemeMode, glass: bool) {
     v.window_shadow = Shadow { offset: [0, 10], blur: 32, spread: 0, color: Color32::from_black_alpha(110) };
     v.popup_shadow = Shadow { offset: [0, 6], blur: 18, spread: 0, color: Color32::from_black_alpha(80) };
 
-    let hover_fill = if mode == ThemeMode::Dark {
-        if glass { Color32::from_rgba_unmultiplied(255, 255, 255, 40) } else { Color32::from_rgb(38, 45, 74) }
+    let hover_fill = if effective_dark {
+        if glass { Color32::from_rgba_unmultiplied(255, 255, 255, 40) } else { p.surface_hi }
     } else if glass {
         Color32::from_rgba_unmultiplied(255, 255, 255, 230)
     } else {
@@ -338,14 +603,24 @@ pub fn help_badge(ui: &mut egui::Ui, lang: Lang, term: &str) {
 }
 
 pub fn nav_item(ui: &mut egui::Ui, glyph: char, label: &str, selected: bool) -> egui::Response {
+    nav_item_animated(ui, glyph, label, selected, true)
+}
+
+pub fn nav_item_animated(
+    ui: &mut egui::Ui,
+    glyph: char,
+    label: &str,
+    selected: bool,
+    draw_selected_bg: bool,
+) -> egui::Response {
     let p = palette();
-    let desired = egui::vec2(ui.available_width(), 38.0);
+    let desired = egui::vec2(ui.available_width(), 32.0);
     let (rect, resp) = ui.allocate_exact_size(desired, egui::Sense::click());
 
     if ui.is_rect_visible(rect) {
-        let fill = if selected {
+        let fill = if selected && draw_selected_bg {
             p.accent_soft
-        } else if resp.hovered() {
+        } else if resp.hovered() && !selected {
             p.surface_hi
         } else {
             Color32::TRANSPARENT
@@ -353,7 +628,7 @@ pub fn nav_item(ui: &mut egui::Ui, glyph: char, label: &str, selected: bool) -> 
         if fill != Color32::TRANSPARENT {
             ui.painter().rect_filled(rect, CornerRadius::same(10), fill);
         }
-        if selected {
+        if selected && draw_selected_bg {
             let bar = egui::Rect::from_min_size(
                 egui::pos2(rect.left() + 3.0, rect.center().y - 9.0),
                 egui::vec2(3.5, 18.0),
@@ -388,15 +663,25 @@ pub fn nav_item(ui: &mut egui::Ui, glyph: char, label: &str, selected: bool) -> 
 
 pub fn chip(ui: &mut egui::Ui, label: &str, selected: bool) -> egui::Response {
     let p = palette();
-    let (fill, fg, stroke) = if selected {
-        (p.accent, p.on_accent, Stroke::new(1.0_f32, p.accent))
+    let t = if animations_enabled() {
+        let anim_id = ui.id().with(("chip_anim", label));
+        ui.ctx().animate_bool_with_time(anim_id, selected, 0.22)
+    } else if selected {
+        1.0
     } else {
-        (p.surface_hi, p.text, Stroke::new(1.0_f32, p.border))
+        0.0
     };
+    let lerp_c = |a: Color32, b: Color32| -> Color32 {
+        let f = |x: u8, y: u8| ((x as f32) + (y as f32 - x as f32) * t).round().clamp(0.0, 255.0) as u8;
+        Color32::from_rgba_unmultiplied(f(a.r(), b.r()), f(a.g(), b.g()), f(a.b(), b.b()), f(a.a(), b.a()))
+    };
+    let fill = lerp_c(p.surface_hi, p.accent);
+    let fg = lerp_c(p.text, p.on_accent);
+    let stroke_col = lerp_c(p.border, p.accent);
     ui.add(
         egui::Button::new(egui::RichText::new(label).size(13.5).strong().color(fg))
             .fill(fill)
-            .stroke(stroke)
+            .stroke(Stroke::new(1.0_f32, stroke_col))
             .corner_radius(CornerRadius::same(18)),
     )
 }
@@ -718,6 +1003,27 @@ pub fn build_app_icon() -> egui::IconData {
         rgba,
         width: N as u32,
         height: N as u32,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_hex_colors_and_validates_presets() {
+        assert_eq!(parse_hex_color("#1e1e2e"), Some(Color32::from_rgb(0x1e, 0x1e, 0x2e)));
+        assert_eq!(parse_hex_color("cba6f7"), Some(Color32::from_rgb(0xcb, 0xa6, 0xf7)));
+        assert_eq!(parse_hex_color("#ffffff80"), Some(Color32::from_rgba_unmultiplied(255, 255, 255, 128)));
+        assert_eq!(parse_hex_color("invalid"), None);
+
+        let presets = builtin_theme_presets();
+        assert_eq!(presets.len(), 5);
+        for (_, def) in presets {
+            assert!(parse_hex_color(&def.bg).is_some());
+            assert!(parse_hex_color(&def.accent).is_some());
+            assert!(parse_hex_color(&def.text).is_some());
+        }
     }
 }
 

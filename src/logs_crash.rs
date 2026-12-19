@@ -257,6 +257,177 @@ pub fn inspect_crash_report(path: &Path) -> LogSummary {
     sum
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct WinEventEntry {
+    pub log_name: String,
+    pub level: String,
+    pub event_id: u32,
+    pub provider: String,
+    pub time_created: String,
+    pub message: String,
+    pub hint: String,
+}
+
+pub fn classify_win_event_hint(provider: &str, event_id: u32, message: &str) -> String {
+    let prov = provider.to_lowercase();
+    let msg = message.to_lowercase();
+    if prov.contains("livekernel") || msg.contains("livekernelevent") || msg.contains("watchdog") {
+        return "LiveKernelEvent: аппаратный сбой или зависание драйвера (GPU/чипсет) без синего экрана.".into();
+    }
+    if prov.contains("whea-logger") {
+        return "WHEA-Logger: аппаратная ошибка CPU/ОЗУ/PCIe (проверьте разгон, XMP/EXPO и температуры).".into();
+    }
+    if prov.contains("kernel-power") && event_id == 41 {
+        return "Kernel-Power 41: аварийное выключение или перезагрузка ПК (питание, БП, перегрев или зависание).".into();
+    }
+    if prov.contains("bugcheck") || event_id == 1001 && msg.contains("bugcheck") {
+        return "BugCheck (BSOD): система перезагрузилась после критической ошибки ядра (проверьте Minidump).".into();
+    }
+    if prov.contains("nvlddmkm") || prov.contains("amdkmdag") || (prov.contains("display") && event_id == 4101) {
+        return "TDR видеодрайвера: драйвер GPU перестал отвечать и был сброшен (обновите драйвер / проверьте частоты).".into();
+    }
+    if prov.contains("disk") && matches!(event_id, 7 | 11 | 51) {
+        return "Ошибка диска/контроллера: проверьте S.M.A.R.T., кабель SATA/слот M.2 и запустите chkdsk.".into();
+    }
+    if prov.contains("ntfs") && event_id == 55 {
+        return "Повреждение структуры файловой системы NTFS: рекомендуется chkdsk C: /f.".into();
+    }
+    if prov.contains("volmgr") && matches!(event_id, 161 | 162) {
+        return "Ошибка создания дампа памяти (volmgr): недостаточно места или сбой диска при записи BSOD-дампа.".into();
+    }
+    if prov.contains("application error") && event_id == 1000 {
+        return "Сбой приложения (Event ID 1000): смотрите имя сбойного модуля (.dll/.exe) в сообщении.".into();
+    }
+    String::new()
+}
+
+pub fn parse_win_events_json(raw: &str) -> Vec<WinEventEntry> {
+    #[derive(Deserialize)]
+    struct RawEv {
+        #[serde(default)]
+        log: String,
+        #[serde(default)]
+        level: String,
+        #[serde(default)]
+        id: u32,
+        #[serde(default)]
+        provider: String,
+        #[serde(default)]
+        time: String,
+        #[serde(default)]
+        message: String,
+    }
+
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Vec::new();
+    }
+    let parsed: Vec<RawEv> = if trimmed.starts_with('[') {
+        serde_json::from_str(trimmed).unwrap_or_default()
+    } else if trimmed.starts_with('{') {
+        serde_json::from_str::<RawEv>(trimmed).into_iter().collect()
+    } else {
+        Vec::new()
+    };
+
+    parsed
+        .into_iter()
+        .map(|e| {
+            let short_msg: String = e.message.replace('\r', " ").replace('\n', " ").split_whitespace().collect::<Vec<_>>().join(" ");
+            let hint = classify_win_event_hint(&e.provider, e.id, &short_msg);
+            WinEventEntry {
+                log_name: if e.log.is_empty() { "System".into() } else { e.log },
+                level: if e.level.is_empty() { "Error".into() } else { e.level },
+                event_id: e.id,
+                provider: e.provider,
+                time_created: e.time,
+                message: short_msg.chars().take(360).collect(),
+                hint,
+            }
+        })
+        .collect()
+}
+
+pub fn scan_windows_events(max_count: usize) -> Vec<WinEventEntry> {
+    let mut entries: Vec<WinEventEntry> = Vec::new();
+
+    let lkr_dir = PathBuf::from(r"C:\Windows\LiveKernelReports");
+    if lkr_dir.exists() {
+        for e in WalkDir::new(&lkr_dir).max_depth(2).into_iter().filter_map(|x| x.ok()) {
+            let p = e.path();
+            if p.extension().and_then(|s| s.to_str()).map(|s| s.eq_ignore_ascii_case("dmp")).unwrap_or(false) {
+                let fname = p.file_name().map(|s| s.to_string_lossy().to_string()).unwrap_or_default();
+                let size_kb = e.metadata().map(|m| m.len() / 1024).unwrap_or(0);
+                let msg = format!("Дамп LiveKernelReport: {} ({} КБ) | Путь: {}", fname, size_kb, p.display());
+                entries.push(WinEventEntry {
+                    log_name: "LiveKernel".into(),
+                    level: "Critical".into(),
+                    event_id: 0,
+                    provider: "LiveKernelReports".into(),
+                    time_created: "См. дату файла".into(),
+                    hint: classify_win_event_hint("LiveKernelReports", 0, &msg),
+                    message: msg,
+                });
+            }
+        }
+    }
+
+    let script = format!(
+        r#"
+$ErrorActionPreference = 'SilentlyContinue'
+$since = (Get-Date).AddDays(-7)
+$events = Get-WinEvent -FilterHashtable @{{
+    LogName = @('System', 'Application')
+    Level = @(1, 2, 3)
+    StartTime = $since
+}} -MaxEvents {} | ForEach-Object {{
+    $lvl = switch ($_.Level) {{ 1 {{ 'Critical' }} 2 {{ 'Error' }} 3 {{ 'Warning' }} default {{ 'Info' }} }}
+    [PSCustomObject]@{{
+        log = "$($_.LogName)"
+        level = $lvl
+        id = [uint32]$_.Id
+        provider = "$($_.ProviderName)"
+        time = $_.TimeCreated.ToString('yyyy-MM-dd HH:mm:ss')
+        message = "$($_.Message)"
+    }}
+}}
+if ($events) {{ $events | ConvertTo-Json -Depth 3 -Compress }}
+"#,
+        max_count.max(10)
+    );
+
+    if let Ok(raw) = crate::win32::run_powershell(&script) {
+        entries.extend(parse_win_events_json(&raw));
+    }
+
+    entries
+}
+
+pub fn win_events_to_log_summary(events: &[WinEventEntry]) -> LogSummary {
+    let mut sum = LogSummary {
+        file_name: "Windows Event Viewer (7 дней)".into(),
+        file_path: "eventvwr://System+Application+LiveKernel".into(),
+        total_lines: events.len(),
+        ..Default::default()
+    };
+    for ev in events.iter().take(40) {
+        match ev.level.as_str() {
+            "Critical" => sum.crashes += 1,
+            "Error" => sum.errors += 1,
+            _ => sum.warnings += 1,
+        }
+        let mut line = format!(
+            "[{}] [{}] {} (ID {}): {}",
+            ev.time_created, ev.level, ev.provider, ev.event_id, ev.message
+        );
+        if !ev.hint.is_empty() {
+            line.push_str(&format!(" | Пояснение: {}", ev.hint));
+        }
+        sum.sample_errors.push(line);
+    }
+    sum
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -268,6 +439,22 @@ mod tests {
         assert_eq!(r.event_type, "APPCRASH");
         assert!(r.app_or_module.contains("game.exe"));
         assert!(r.app_or_module.contains("nvgpucomp64.dll"));
+    }
+
+    #[test]
+    fn classifies_and_parses_win_events_json() {
+        let raw = r#"[
+            {"log":"System","level":"Critical","id":41,"provider":"Microsoft-Windows-Kernel-Power","time":"2026-12-18 10:00:00","message":"The system has rebooted without cleanly shutting down."},
+            {"log":"System","level":"Warning","id":4101,"provider":"Display","time":"2026-12-18 11:00:00","message":"Display driver nvlddmkm stopped responding."}
+        ]"#;
+        let list = parse_win_events_json(raw);
+        assert_eq!(list.len(), 2);
+        assert!(list[0].hint.contains("Kernel-Power 41"));
+        assert!(list[1].hint.contains("TDR"));
+
+        let sum = win_events_to_log_summary(&list);
+        assert_eq!(sum.crashes, 1);
+        assert_eq!(sum.warnings, 1);
     }
 }
 

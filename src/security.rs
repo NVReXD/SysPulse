@@ -405,16 +405,20 @@ pub fn download_and_launch_kvrt() -> Result<String> {
     let url = "https://devbuilds.s.kaspersky-labs.com/devbuilds/KVRT/latest/full/KVRT.exe";
     let dest = env::temp_dir().join("KVRT_official.exe");
 
-    let resp = match ureq::get(url).call() {
+    let resp = match ureq::get(url).set("User-Agent", "SysPulse/1.0").call() {
         Ok(r) => r,
-        Err(_) => {
+        Err(e) => {
             open_shell_target("https://www.kaspersky.ru/downloads/free-virus-removal-tool");
-            return Ok("Прямая загрузка недоступна — открыта официальная страница загрузки KVRT в браузере.".into());
+            return Ok(format!(
+                "Прямая загрузка недоступна ({}) — открыта официальная страница загрузки KVRT в браузере.",
+                e
+            ));
         }
     };
 
     let mut out = File::create(&dest).context("не удалось создать временный файл KVRT")?;
     std::io::copy(&mut resp.into_reader(), &mut out)?;
+    drop(out);
 
     let sig = run_powershell(&format!(
         "(Get-AuthenticodeSignature '{}').SignerCertificate.Subject",
@@ -431,10 +435,32 @@ pub fn download_and_launch_kvrt() -> Result<String> {
     Ok("KVRT загружен с официального сервера, подпись AO Kaspersky Lab подтверждена, сканер запущен.".into())
 }
 
+fn find_extracted_exe(dir: &Path) -> Option<PathBuf> {
+    let mut fallback = None;
+    for entry in walkdir::WalkDir::new(dir).max_depth(3).into_iter().filter_map(|e| e.ok()) {
+        let p = entry.path();
+        if p.is_file()
+            && p.extension()
+                .and_then(|s| s.to_str())
+                .map(|s| s.eq_ignore_ascii_case("exe"))
+                .unwrap_or(false)
+        {
+            let name = p.file_name().map(|s| s.to_string_lossy().to_lowercase()).unwrap_or_default();
+            if name.contains("minersearch") {
+                return Some(p.to_path_buf());
+            }
+            if fallback.is_none() {
+                fallback = Some(p.to_path_buf());
+            }
+        }
+    }
+    fallback
+}
+
 pub fn download_and_launch_minersearch() -> Result<String> {
     let api_url = "https://api.github.com/repos/BlendLog/MinerSearch/releases/latest";
     let resp = ureq::get(api_url)
-        .set("User-Agent", "SysPulse")
+        .set("User-Agent", "SysPulse/1.0")
         .call();
 
     let Ok(r) = resp else {
@@ -444,15 +470,49 @@ pub fn download_and_launch_minersearch() -> Result<String> {
 
     let json: serde_json::Value = r.into_json()?;
     if let Some(assets) = json["assets"].as_array() {
+
         for a in assets {
             if let Some(dl) = a["browser_download_url"].as_str() {
-                if dl.ends_with(".exe") {
+                if dl.to_lowercase().ends_with(".exe") {
                     let dest = env::temp_dir().join("MinerSearch_latest.exe");
-                    let bin = ureq::get(dl).set("User-Agent", "SysPulse").call()?;
+                    let bin = ureq::get(dl).set("User-Agent", "SysPulse/1.0").call()?;
                     let mut out = File::create(&dest)?;
                     std::io::copy(&mut bin.into_reader(), &mut out)?;
+                    drop(out);
                     open_shell_target(&dest.display().to_string());
                     return Ok("MinerSearch загружен с официального GitHub Releases и запущен.".into());
+                }
+            }
+        }
+
+        for a in assets {
+            if let Some(dl) = a["browser_download_url"].as_str() {
+                if dl.to_lowercase().ends_with(".zip") {
+                    let zip_path = env::temp_dir().join("MinerSearch_latest.zip");
+                    let extract_dir = env::temp_dir().join("MinerSearch_extracted");
+                    let bin = ureq::get(dl).set("User-Agent", "SysPulse/1.0").call()?;
+                    let mut out = File::create(&zip_path)?;
+                    std::io::copy(&mut bin.into_reader(), &mut out)?;
+                    drop(out);
+
+                    let _ = fs::remove_dir_all(&extract_dir);
+                    let _ = fs::create_dir_all(&extract_dir);
+                    let ps = format!(
+                        "Expand-Archive -Path '{}' -DestinationPath '{}' -Force",
+                        zip_path.display().to_string().replace('\'', "''"),
+                        extract_dir.display().to_string().replace('\'', "''")
+                    );
+                    run_powershell(&ps).context("не удалось распаковать архив MinerSearch")?;
+
+                    if let Some(exe) = find_extracted_exe(&extract_dir) {
+                        open_shell_target(&exe.display().to_string());
+                        return Ok(format!(
+                            "MinerSearch загружен с GitHub Releases, распакован и запущен ({}).",
+                            exe.file_name().map(|s| s.to_string_lossy().to_string()).unwrap_or_default()
+                        ));
+                    }
+                    open_shell_target(&extract_dir.display().to_string());
+                    return Ok("Архив MinerSearch загружен и распакован — открыта папка.".into());
                 }
             }
         }
