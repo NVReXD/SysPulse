@@ -5808,12 +5808,16 @@ impl eframe::App for SysPulseApp {
                     set_window_backdrop(h, self.settings.liquid_glass, self.settings.theme == ThemeMode::Dark);
                 }
             }
+
             let cur_rect = ctx.input(|i| i.viewport().inner_rect);
             if cur_rect.is_some() && cur_rect != self.last_window_rect {
-                let had_prev = self.last_window_rect.is_some();
+                let size_changed = match (self.last_window_rect, cur_rect) {
+                    (Some(prev), Some(cur)) => (prev.size() - cur.size()).length_sq() > 0.5,
+                    _ => false,
+                };
                 self.last_window_rect = cur_rect;
-                if had_prev && self.pending_frame_sync == 0 {
-                    self.pending_frame_sync = 2;
+                if size_changed {
+                    self.startup_frame_sync_at = Some(Instant::now() + Duration::from_millis(220));
                 }
             }
         }
