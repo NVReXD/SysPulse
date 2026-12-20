@@ -1,3 +1,6 @@
+// Модуль 5: Сводка по безопасности (4 подвкладки: Щит ОС, Автозагрузка, Сеть/hosts/RDP,
+// Угрозы и майнеры + чекер файлов SHA-256/BLAKE3 + загрузка KVRT/MinerSearch по подтверждению).
+
 use crate::win32::{CREATE_NO_WINDOW, open_shell_target, run_powershell};
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
@@ -34,6 +37,7 @@ pub struct StartupEntry {
     pub suspicious: bool,
 }
 
+/// Разбирает строку команды автозагрузки на имя `.exe`, чистый путь к файлу и аргументы
 pub fn parse_startup_command(raw: &str) -> (String, String, String) {
     let trimmed = raw.trim();
     let (path_part, args_part) = if let Some(rest) = trimmed.strip_prefix('"') {
@@ -64,6 +68,7 @@ pub struct MinerWarning {
     pub exe_path: Option<String>,
 }
 
+/// Подозрение на маскировку под системный процесс Windows (MITRE ATT&CK T1036)
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct MasqueradeAlert {
     pub pid: u32,
@@ -72,6 +77,7 @@ pub struct MasqueradeAlert {
     pub reason: String,
 }
 
+/// Энтропия отдельной секции PE-файла (.text, .rdata, UPX1 и т.д.)
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct PeSectionEntropy {
     pub name: String,
@@ -79,6 +85,7 @@ pub struct PeSectionEntropy {
     pub entropy: f64,
 }
 
+/// Результат математического анализа энтропии Шеннона и бинарного заголовка Portable Executable
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct PeEntropyReport {
     pub is_pe: bool,
@@ -114,11 +121,13 @@ pub struct FileCheckResult {
     pub pe_entropy: Option<PeEntropyReport>,
 }
 
+/// Проводит полный безопасный read-only аудит безопасности Windows
 pub fn collect_security_audit() -> SecurityAudit {
     let mut audit = SecurityAudit::default();
     let hklm = RegKey::predef(HKEY_LOCAL_MACHINE);
     let hkcu = RegKey::predef(HKEY_CURRENT_USER);
 
+    // 1. Проверка UAC
     let uac_enabled = hklm
         .open_subkey(r"SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System")
         .and_then(|k| k.get_value::<u32, _>("EnableLUA"))
@@ -134,6 +143,7 @@ pub fn collect_security_audit() -> SecurityAudit {
         auto_fix_warning: Some("Включение UAC потребует перезагрузки ПК для полного применения.".into()),
     });
 
+    // 2. Проверка RDP
     let rdp_denied = hklm
         .open_subkey(r"SYSTEM\CurrentControlSet\Control\Terminal Server")
         .and_then(|k| k.get_value::<u32, _>("fDenyTSConnections"))
@@ -150,6 +160,7 @@ pub fn collect_security_audit() -> SecurityAudit {
         auto_fix_warning: Some("Отключение RDP закроет удалённый доступ к этому компьютеру по порту 3389.".into()),
     });
 
+    // 3. Проверка Defender, Firewall, Secure Boot, TPM и последнего обновления через PowerShell
     let ps = run_powershell(
         "$def = Get-MpComputerStatus -ErrorAction SilentlyContinue; \
          $rt = if ($def) { $def.RealTimeProtectionEnabled } else { 'Unknown' }; \
@@ -170,6 +181,7 @@ pub fn collect_security_audit() -> SecurityAudit {
         else if let Some(v) = line.strip_prefix("UPD=") { audit.last_windows_update = v.trim().into(); }
     }
 
+    // Фолбек для Secure Boot через реестр (читается даже без прав администратора!)
     if sb_str.is_empty() || sb_str.eq_ignore_ascii_case("Unknown") {
         if let Ok(sb_key) = hklm.open_subkey(r"SYSTEM\CurrentControlSet\Control\SecureBoot\State") {
             if let Ok(val) = sb_key.get_value::<u32, _>("UEFISecureBootEnabled") {
@@ -181,6 +193,7 @@ pub fn collect_security_audit() -> SecurityAudit {
         sb_str = "н/д".into();
     }
 
+    // Фолбек для TPM через реестр (если Get-Tpm не вернул статус без прав администратора)
     if tpm_str.is_empty() || tpm_str.eq_ignore_ascii_case("Unknown") {
         let has_tpm_reg = hklm
             .open_subkey(r"SYSTEM\CurrentControlSet\Services\TPM\WMI")
@@ -224,6 +237,7 @@ pub fn collect_security_audit() -> SecurityAudit {
         auto_fix_warning: None,
     });
 
+    // 4. Аудит автозагрузки (HKCU/HKLM Run) + офлайн-эвристический анализ командной строки
     for (scope, root_key) in [("HKCU", &hkcu), ("HKLM", &hklm)] {
         if let Ok(run) = root_key.open_subkey(r"SOFTWARE\Microsoft\Windows\CurrentVersion\Run") {
             for item in run.enum_values().flatten() {
@@ -249,6 +263,7 @@ pub fn collect_security_audit() -> SecurityAudit {
         }
     }
 
+    // 5. Проверка файла hosts
     let hosts_path = PathBuf::from(r"C:\Windows\System32\drivers\etc\hosts");
     if let Ok(content) = fs::read_to_string(&hosts_path) {
         for line in content.lines() {
@@ -267,6 +282,7 @@ pub fn collect_security_audit() -> SecurityAudit {
         }
     }
 
+    // 6. Собственный эвристический детектор признаков майнеров на Rust (исключаем сам текущий процесс $PID сканера!)
     let proc_check = run_powershell(
         "Get-CimInstance Win32_Process -ErrorAction SilentlyContinue | Where-Object { $_.ProcessId -ne $PID -and $_.CommandLine -match 'stratum\\+tcp|xmrig|--donate-level|cryptonight' } | ForEach-Object { \"$($_.Name) (PID $($_.ProcessId))|$($_.ExecutablePath)\" }"
     )
@@ -281,11 +297,13 @@ pub fn collect_security_audit() -> SecurityAudit {
         });
     }
 
+    // 7. Офлайн-детектор маскировки системных процессов Windows (Masquerading / Typosquatting)
     audit.masquerade_alerts = scan_process_masquerading();
 
     audit
 }
 
+/// Применяет выбранный безопасный авто-фикс (вызывается строго после диалога подтверждения!)
 pub fn apply_auto_fix(check_id: &str) -> String {
     match check_id {
         "firewall" => run_powershell("Set-NetFirewallProfile -Profile Domain,Public,Private -Enabled True; Write-Output 'Брандмауэр включён.'")
@@ -298,12 +316,13 @@ pub fn apply_auto_fix(check_id: &str) -> String {
     }
 }
 
+/// Вычисляет SHA-256, BLAKE3, информационную энтропию Шеннона по PE-секциям и проверяет подпись Authenticode
 pub fn inspect_file_hashes_and_signature(path: &Path) -> Result<FileCheckResult> {
     let mut f = File::open(path).context("не удалось открыть файл")?;
     let mut sha = Sha256::new();
     let mut b3 = blake3::Hasher::new();
     let mut sample_bytes: Vec<u8> = Vec::new();
-    const MAX_ENTROPY_SAMPLE: usize = 32 * 1024 * 1024;
+    const MAX_ENTROPY_SAMPLE: usize = 32 * 1024 * 1024; // До 32 МБ для разбора PE-секций и энтропии
     let mut buf = [0u8; 65536];
     loop {
         let n = f.read(&mut buf)?;
@@ -340,6 +359,8 @@ pub fn inspect_file_hashes_and_signature(path: &Path) -> Result<FileCheckResult>
     })
 }
 
+/// Запрашивает вердикт по SHA-256 файла через официальный VirusTotal API v3 (если указан бесплатный API-ключ).
+/// Если файл не найден в базе (404) и передан `file_path` размером до 32 МБ, автоматически отправляет файл на анализ.
 pub fn query_or_upload_virustotal(sha256: &str, file_path: Option<&Path>, api_key: &str) -> String {
     let key = api_key.trim();
     if key.is_empty() {
@@ -376,6 +397,7 @@ pub fn query_or_upload_virustotal(sha256: &str, file_path: Option<&Path>, api_ke
     }
 }
 
+/// Загружает файл (до 32 МБ) напрямую на VirusTotal API v3 через multipart/form-data без открытия браузера
 fn upload_file_to_virustotal(path: &Path, api_key: &str) -> String {
     let Ok(bytes) = fs::read(path) else {
         return "Не удалось прочитать файл для отправки на VirusTotal.".into();
@@ -413,6 +435,7 @@ fn upload_file_to_virustotal(path: &Path, api_key: &str) -> String {
     }
 }
 
+/// Запускает быструю проверку встроенного Microsoft Defender
 pub fn run_defender_quick_scan() -> String {
     let mp = PathBuf::from(r"C:\Program Files\Windows Defender\MpCmdRun.exe");
     if !mp.exists() {
@@ -429,6 +452,7 @@ pub fn run_defender_quick_scan() -> String {
     }
 }
 
+/// Лицензионно чистая загрузка KVRT с официального сервера Касперского + проверка подписи Authenticode
 pub fn download_and_launch_kvrt() -> Result<String> {
     let url = "https://devbuilds.s.kaspersky-labs.com/devbuilds/KVRT/latest/full/KVRT.exe";
     let dest = env::temp_dir().join("KVRT_official.exe");
@@ -448,6 +472,7 @@ pub fn download_and_launch_kvrt() -> Result<String> {
     std::io::copy(&mut resp.into_reader(), &mut out)?;
     drop(out);
 
+    // Обязательная проверка цифровой подписи AO Kaspersky Lab перед запуском
     let sig = run_powershell(&format!(
         "(Get-AuthenticodeSignature '{}').SignerCertificate.Subject",
         dest.display().to_string().replace('\'', "''")
@@ -463,6 +488,7 @@ pub fn download_and_launch_kvrt() -> Result<String> {
     Ok("KVRT загружен с официального сервера, подпись AO Kaspersky Lab подтверждена, сканер запущен.".into())
 }
 
+/// Находит первый `.exe` внутри распакованной папки (с приоритетом имён с `minersearch`).
 fn find_extracted_exe(dir: &Path) -> Option<PathBuf> {
     let mut fallback = None;
     for entry in walkdir::WalkDir::new(dir).max_depth(3).into_iter().filter_map(|e| e.ok()) {
@@ -485,6 +511,8 @@ fn find_extracted_exe(dir: &Path) -> Option<PathBuf> {
     fallback
 }
 
+/// Загружает последний релиз MinerSearch напрямую с GitHub Releases (поддерживает и `.exe`, и `.zip`-архивы),
+/// распаковывает архив при необходимости и автоматически запускает утилиту.
 pub fn download_and_launch_minersearch() -> Result<String> {
     let api_url = "https://api.github.com/repos/BlendLog/MinerSearch/releases/latest";
     let resp = ureq::get(api_url)
@@ -498,7 +526,7 @@ pub fn download_and_launch_minersearch() -> Result<String> {
 
     let json: serde_json::Value = r.into_json()?;
     if let Some(assets) = json["assets"].as_array() {
-
+        // 1. Сначала ищем прямой .exe
         for a in assets {
             if let Some(dl) = a["browser_download_url"].as_str() {
                 if dl.to_lowercase().ends_with(".exe") {
@@ -513,6 +541,7 @@ pub fn download_and_launch_minersearch() -> Result<String> {
             }
         }
 
+        // 2. Если релиз упакован в .zip (актуальный формат BlendLog/MinerSearch) — скачиваем, распаковываем в постоянную папку (не в %TEMP%, чтобы MinerSearch не ругался «запущен из архива»!) и запускаем .exe
         for a in assets {
             if let Some(dl) = a["browser_download_url"].as_str() {
                 if dl.to_lowercase().ends_with(".zip") {
@@ -555,6 +584,11 @@ pub fn download_and_launch_minersearch() -> Result<String> {
     Ok("Открыта официальная страница релизов MinerSearch на GitHub.".into())
 }
 
+// ============================================================================
+// Математический анализатор информационной энтропии Шеннона и заголовков PE
+// ============================================================================
+
+/// Вычисляет информационную энтропию Шеннона H = -Σ p(x)·log₂ p(x) в диапазоне [0.0; 8.0] бит/байт
 pub fn compute_shannon_entropy(data: &[u8]) -> f64 {
     if data.is_empty() {
         return 0.0;
@@ -574,6 +608,7 @@ pub fn compute_shannon_entropy(data: &[u8]) -> f64 {
     (entropy * 1000.0).round() / 1000.0
 }
 
+/// Бинарный парсер структуры Portable Executable (DOS + COFF + таблица секций) с расчётом энтропии секций
 pub fn analyze_pe_bytes(data: &[u8]) -> PeEntropyReport {
     let file_entropy = compute_shannon_entropy(data);
     let mut rep = PeEntropyReport {
@@ -677,6 +712,12 @@ pub fn analyze_pe_bytes(data: &[u8]) -> PeEntropyReport {
     rep
 }
 
+// ============================================================================
+// Офлайн-детектор маскировки системных процессов Windows (MITRE ATT&CK T1036)
+// ============================================================================
+
+/// Расстояние Дамерау — Левенштейна (учитывает вставку, удаление, замену и транспозицию соседних символов,
+/// например `scvhost.exe` <-> `svchost.exe` или `svch0st.exe` <-> `svchost.exe`, расстояние == 1)
 fn damerau_levenshtein(a: &str, b: &str) -> usize {
     let ac: Vec<char> = a.chars().collect();
     let bc: Vec<char> = b.chars().collect();
@@ -705,12 +746,14 @@ fn damerau_levenshtein(a: &str, b: &str) -> usize {
     dp[m][n]
 }
 
+/// Проверяет один процесс на подмену системного пути или мимикрию имени (Typosquatting / гомоглифы)
 pub fn evaluate_process_masquerade(pid: u32, proc_name: &str, exe_path: &str) -> Option<MasqueradeAlert> {
     let name_trim = proc_name.trim();
     if name_trim.is_empty() {
         return None;
     }
 
+    // 1. Проверка смешения латиницы и кириллицы (гомоглиф-атака, например кириллическая 'о' в svchоst.exe)
     let has_latin = name_trim.chars().any(|c| c.is_ascii_alphabetic());
     let has_cyrillic = name_trim.chars().any(|c| ('\u{0400}'..='\u{04FF}').contains(&c));
     if has_latin && has_cyrillic {
@@ -725,6 +768,7 @@ pub fn evaluate_process_masquerade(pid: u32, proc_name: &str, exe_path: &str) ->
     let name_low = name_trim.to_lowercase();
     let path_norm = exe_path.trim().replace('/', "\\").to_lowercase();
 
+    // 2. Проверка канонического расположения критических процессов Windows
     const SYSTEM32_PROCS: &[&str] = &[
         "svchost.exe",
         "lsass.exe",
@@ -775,6 +819,8 @@ pub fn evaluate_process_masquerade(pid: u32, proc_name: &str, exe_path: &str) ->
         return None;
     }
 
+    // 3. Поиск мимикрии с расстоянием Левенштейна == 1 (scvhost.exe, svch0st.exe, 1sass.exe, expl0rer.exe)
+    // Игнорируем легитимные системные файлы внутри самой папки System32
     if path_norm.contains("\\windows\\system32\\") || path_norm.contains("\\windows\\syswow64\\") {
         return None;
     }
@@ -803,6 +849,7 @@ pub fn evaluate_process_masquerade(pid: u32, proc_name: &str, exe_path: &str) ->
     None
 }
 
+/// Сканирует все активные процессы ОС на признаки маскировки под системные службы (100% офлайн)
 pub fn scan_process_masquerading() -> Vec<MasqueradeAlert> {
     let mut sys = System::new();
     sys.refresh_processes(ProcessesToUpdate::All, true);
@@ -821,6 +868,7 @@ pub fn scan_process_masquerading() -> Vec<MasqueradeAlert> {
     alerts
 }
 
+/// Сработавшее правило офлайн-эвристики ИБ
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct HeuristicRuleHit {
     pub rule: String,
@@ -828,6 +876,7 @@ pub struct HeuristicRuleHit {
     pub detail: String,
 }
 
+/// Результат офлайн-анализа скрипта или командной строки (.ps1 / .bat / .cmd / .vbs / .js / .hta / cmdline)
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ScriptHeuristicReport {
     pub source_name: String,
@@ -837,6 +886,7 @@ pub struct ScriptHeuristicReport {
     pub hits: Vec<HeuristicRuleHit>,
 }
 
+/// Офлайн-эвристический анализатор подозрительных скриптов и командных строк (100% локально, без интернета)
 pub fn analyze_script_or_command_heuristics(text: &str, source_name: &str) -> ScriptHeuristicReport {
     let low = text.to_lowercase();
     let mut hits: Vec<HeuristicRuleHit> = Vec::new();
@@ -851,6 +901,7 @@ pub fn analyze_script_or_command_heuristics(text: &str, source_name: &str) -> Sc
         });
     };
 
+    // 1. Обфусцированный PowerShell / Base64
     if low.contains("-encodedcommand")
         || low.contains(" -enc ")
         || low.contains(" -ec ")
@@ -863,6 +914,7 @@ pub fn analyze_script_or_command_heuristics(text: &str, source_name: &str) -> Sc
         );
     }
 
+    // 2. Динамическое исполнение кода
     if low.contains("invoke-expression")
         || low.contains("iex(")
         || low.contains("iex ")
@@ -876,6 +928,7 @@ pub fn analyze_script_or_command_heuristics(text: &str, source_name: &str) -> Sc
         );
     }
 
+    // 3. Скрытый запуск и обход политики выполнения
     if low.contains("-windowstyle hidden")
         || low.contains("-w hidden")
         || low.contains("-ep bypass")
@@ -888,6 +941,7 @@ pub fn analyze_script_or_command_heuristics(text: &str, source_name: &str) -> Sc
         );
     }
 
+    // 4. Сетевая загрузка пейлоада
     if low.contains("downloadstring")
         || low.contains("downloadfile")
         || low.contains("invoke-webrequest")
@@ -901,6 +955,7 @@ pub fn analyze_script_or_command_heuristics(text: &str, source_name: &str) -> Sc
         );
     }
 
+    // 5. Злоупотребление системными LOLBins
     if (low.contains("certutil") && low.contains("urlcache"))
         || (low.contains("bitsadmin") && low.contains("/transfer"))
         || (low.contains("mshta") && (low.contains("http") || low.contains("javascript:") || low.contains("vbscript:")))
@@ -913,6 +968,7 @@ pub fn analyze_script_or_command_heuristics(text: &str, source_name: &str) -> Sc
         );
     }
 
+    // 6. Попытка отключить Windows Defender или добавить исключения
     if low.contains("disablerealtimemonitoring")
         || low.contains("add-mppreference")
         || low.contains("exclusionpath")
@@ -925,6 +981,7 @@ pub fn analyze_script_or_command_heuristics(text: &str, source_name: &str) -> Sc
         );
     }
 
+    // 7. Признаки программ-вымогателей (удаление теневых копий / восстановления)
     if (low.contains("vssadmin") && low.contains("delete") && low.contains("shadows"))
         || (low.contains("wbadmin") && low.contains("delete"))
         || (low.contains("bcdedit") && low.contains("recoveryenabled") && low.contains("no"))
@@ -936,6 +993,7 @@ pub fn analyze_script_or_command_heuristics(text: &str, source_name: &str) -> Sc
         );
     }
 
+    // 8. Признаки криптомайнера
     if low.contains("stratum+tcp")
         || low.contains("xmrig")
         || low.contains("--donate-level")
@@ -948,6 +1006,7 @@ pub fn analyze_script_or_command_heuristics(text: &str, source_name: &str) -> Sc
         );
     }
 
+    // 9. Закрепление в системе (реестр / планировщик задач)
     if low.contains(r"currentversion\run") || (low.contains("schtasks") && low.contains("/create")) {
         add(
             "Закрепление в автозагрузке (Persistence)",
@@ -956,6 +1015,7 @@ pub fn analyze_script_or_command_heuristics(text: &str, source_name: &str) -> Sc
         );
     }
 
+    // 10. Запуск из временных / публичных каталогов
     if low.contains(r"\appdata\local\temp\")
         || low.contains(r"\users\public\")
         || (low.contains(r"\programdata\") && (low.contains(".vbs") || low.contains(".ps1") || low.contains(".bat")))
@@ -967,6 +1027,7 @@ pub fn analyze_script_or_command_heuristics(text: &str, source_name: &str) -> Sc
         );
     }
 
+    // 11. Прямое обращение к голому IPv4-адресу по HTTP
     let has_raw_ip_url = low.split_whitespace().any(|tok| {
         if let Some(rest) = tok.strip_prefix("http://").or_else(|| tok.strip_prefix("https://")) {
             let host = rest.split(['/', ':', '"', '\'']).next().unwrap_or("");
@@ -984,6 +1045,7 @@ pub fn analyze_script_or_command_heuristics(text: &str, source_name: &str) -> Sc
         );
     }
 
+    // 12. Энтропия Шеннона текста (признак обфускации / закодированного блока)
     let entropy = compute_shannon_entropy(text.as_bytes());
     if text.len() >= 120 && entropy >= 5.45 {
         add(
@@ -1011,6 +1073,7 @@ pub fn analyze_script_or_command_heuristics(text: &str, source_name: &str) -> Sc
     }
 }
 
+/// Читает текстовый скрипт с диска (до 1 МБ) и запускает офлайн-эвристический анализатор
 pub fn analyze_script_file_heuristics(path: &Path) -> Result<ScriptHeuristicReport, String> {
     let bytes = fs::read(path).map_err(|e| format!("Не удалось прочитать файл: {}", e))?;
     let slice = if bytes.len() > 1024 * 1024 { &bytes[..1024 * 1024] } else { &bytes[..] };
@@ -1053,12 +1116,12 @@ mod tests {
 
     #[test]
     fn detects_process_path_masquerading_and_typosquatting() {
-
+        // Легитимный svchost.exe в System32 — чисто
         assert!(
             evaluate_process_masquerade(800, "svchost.exe", r"C:\Windows\System32\svchost.exe")
                 .is_none()
         );
-
+        // Поддельный svchost.exe в AppData — тревога!
         let fake_path = evaluate_process_masquerade(
             4412,
             "svchost.exe",
@@ -1066,6 +1129,7 @@ mod tests {
         );
         assert!(fake_path.is_some());
 
+        // Опечатка-мимикрия scvhost.exe — тревога!
         let typo = evaluate_process_masquerade(
             5120,
             "scvhost.exe",
@@ -1074,4 +1138,3 @@ mod tests {
         assert!(typo.is_some());
     }
 }
-

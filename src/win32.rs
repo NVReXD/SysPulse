@@ -1,3 +1,6 @@
+// Низкоуровневый модуль Windows API (UAC, защита от симлинков, запуск утилит без окна консоли,
+// а также Windows Restart Manager API для определения процесса, блокирующего файл).
+
 use anyhow::{Context, Result, bail};
 use std::env;
 use std::fs;
@@ -18,10 +21,12 @@ use windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
 const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0400;
 pub const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
+/// Проверяет, является ли файл/папка симлинком или junction-точкой Windows (защита от выхода за пределы кэша)
 pub fn is_reparse_point(metadata: &fs::Metadata) -> bool {
     metadata.file_type().is_symlink() || (metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT) != 0
 }
 
+/// Возвращает текущее локальное время в формате ЧЧ:ММ:СС
 pub fn local_hms() -> String {
     let mut st = SYSTEMTIME {
         wYear: 0,
@@ -39,6 +44,7 @@ pub fn local_hms() -> String {
     format!("{:02}:{:02}:{:02}", st.wHour, st.wMinute, st.wSecond)
 }
 
+/// Проверяет, запущена ли программа с правами администратора (UAC)
 pub fn is_running_as_admin() -> bool {
     unsafe {
         let mut token = std::ptr::null_mut();
@@ -59,6 +65,7 @@ pub fn is_running_as_admin() -> bool {
     }
 }
 
+/// Перезапускает текущий исполняемый файл с запросом прав администратора (runas)
 pub fn restart_as_admin() -> Result<()> {
     let exe = env::current_exe().context("не удалось определить путь к SysPulse.exe")?;
     let verb = to_wide("runas");
@@ -79,6 +86,7 @@ pub fn restart_as_admin() -> Result<()> {
     Ok(())
 }
 
+/// Открывает URL, системный URI (ms-settings:...) или файл через оболочку Windows
 pub fn open_shell_target(target: &str) {
     let verb = to_wide("open");
     let file = to_wide(target);
@@ -94,11 +102,13 @@ pub fn open_shell_target(target: &str) {
     }
 }
 
+/// Открывает Проводник Windows и выделяет указанный файл или папку
 pub fn reveal_in_explorer(path: &Path) {
     let arg = format!("/select,\"{}\"", path.display());
     let _ = Command::new("explorer.exe").raw_arg(arg).spawn();
 }
 
+/// Запускает команду PowerShell в скрытом окне и возвращает её вывод в UTF-8
 pub fn run_powershell(script: &str) -> Result<String> {
     let wrapped = format!(
         "[Console]::OutputEncoding = [System.Text.Encoding]::UTF8; {}",
@@ -117,6 +127,10 @@ pub fn run_powershell(script: &str) -> Result<String> {
     }
     Ok(stdout)
 }
+
+// ============================================================================
+// Windows Restart Manager API (rstrtmgr.dll) — поиск процессов, держащих файл
+// ============================================================================
 
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -160,6 +174,7 @@ unsafe extern "system" {
     fn RmEndSession(dw_session_handle: u32) -> u32;
 }
 
+/// Возвращает список процессов `(PID, Имя приложения)`, которые в данный момент блокируют указанный файл
 pub fn find_locking_processes(path: &Path) -> Result<Vec<(u32, String)>> {
     let wide_path = to_wide(path.as_os_str());
     let mut session: u32 = 0;
@@ -192,7 +207,7 @@ pub fn find_locking_processes(path: &Path) -> Result<Vec<(u32, String)>> {
         let first_rc = RmGetList(session, &mut needed, &mut count, std::ptr::null_mut(), &mut reasons);
 
         let mut result = Vec::new();
-
+        // Код 234 (ERROR_MORE_DATA) означает, что найдены процессы и нужно выделить буфер
         if first_rc == 234 && needed > 0 {
             let mut infos = vec![std::mem::zeroed::<RmProcessInfo>(); needed as usize];
             count = needed;
@@ -214,6 +229,10 @@ pub fn find_locking_processes(path: &Path) -> Result<Vec<(u32, String)>> {
 pub fn to_wide(s: impl AsRef<std::ffi::OsStr>) -> Vec<u16> {
     s.as_ref().encode_wide().chain(std::iter::once(0)).collect()
 }
+
+// ============================================================================
+// DWM (dwmapi.dll) — системное размытие Acrylic под окном для режима «Liquid Glass» (Windows 11 22H2+)
+// ============================================================================
 
 #[repr(C)]
 struct DwmMargins {
@@ -256,6 +275,9 @@ const SWP_NOZORDER: u32 = 0x0004;
 const SWP_NOACTIVATE: u32 = 0x0010;
 const SWP_FRAMECHANGED: u32 = 0x0020;
 
+/// Принудительно убирает системные стили заголовка и кнопок (WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX | WS_MAXIMIZEBOX)
+/// в безрамочном режиме (оставляя WS_THICKFRAME для изменения размера), чтобы Windows 11 DWM при Acrylic
+/// не рисовал «призрачные» системные кнопки — □ ✕ на фоне, в том числе после перемещения или ресайза окна.
 pub fn sync_frameless_window_style(hwnd: isize, frameless: bool) {
     unsafe {
         let style = GetWindowLongW(hwnd, GWL_STYLE);
@@ -279,6 +301,8 @@ pub fn sync_frameless_window_style(hwnd: isize, frameless: bool) {
     }
 }
 
+/// Быстрая проверка (< 1 мкс): если Windows/winit при перемещении или ресайзе окна снова вернул
+/// флаги системной шапки/кнопок, мгновенно снимает их и перерисовывает рамку DWM.
 pub fn ensure_frameless_style_clean(hwnd: isize) -> bool {
     unsafe {
         let style = GetWindowLongW(hwnd, GWL_STYLE);
@@ -301,15 +325,18 @@ pub fn ensure_frameless_style_clean(hwnd: isize) -> bool {
 
 const DWMWA_USE_IMMERSIVE_DARK_MODE: u32 = 20;
 const DWMWA_WINDOW_CORNER_PREFERENCE: u32 = 33;
+const DWMWA_BORDER_COLOR: u32 = 34;
 const DWMWA_CAPTION_COLOR: u32 = 35;
 const DWMWA_TEXT_COLOR: u32 = 36;
 const DWMWA_SYSTEMBACKDROP_TYPE: u32 = 38;
 
 const DWMWCP_ROUND: i32 = 2;
 const DWMSBT_NONE: i32 = 1;
-const DWMSBT_TRANSIENTWINDOW: i32 = 3;
-const DWMWA_COLOR_NONE: u32 = 0xFFFF_FFFE;
+const DWMSBT_TRANSIENTWINDOW: i32 = 3; // Acrylic — размытие того, что находится за окном
+const DWMWA_COLOR_NONE: u32 = 0xFFFF_FFFE; // Прозрачная шапка окна (сливается с Acrylic)
 
+/// Включает/выключает системный эффект размытия под окном, скругление углов и бесшовный цвет шапки Windows 11.
+/// Возвращает `true`, если Windows поддерживает эффект (Windows 11 22H2 и новее).
 pub fn set_window_backdrop(hwnd: isize, glass: bool, dark: bool) -> bool {
     unsafe {
         let dark_val: i32 = if dark { 1 } else { 0 };
@@ -328,12 +355,22 @@ pub fn set_window_backdrop(hwnd: isize, glass: bool, dark: bool) -> bool {
             4,
         );
 
+        // Полностью убираем белую/серую рамку Windows 11 при потере фокуса (нажатии Win / Alt-Tab)
+        let border_col: u32 = DWMWA_COLOR_NONE;
+        DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_BORDER_COLOR,
+            &border_col as *const u32 as *const std::ffi::c_void,
+            4,
+        );
+
+        // Окрашиваем системную шапку окна в тон темы (или делаем прозрачной в режиме Liquid Glass)
         let caption_col: u32 = if glass {
             DWMWA_COLOR_NONE
         } else if dark {
-            0x001D_100D
+            0x001D_100D // BGR для #0D101D (в тон боковой панели)
         } else {
-            0x00FB_F6F4
+            0x00FB_F6F4 // BGR для #F4F6FB
         };
         DwmSetWindowAttribute(
             hwnd,
@@ -358,6 +395,7 @@ pub fn set_window_backdrop(hwnd: isize, glass: bool, dark: bool) -> bool {
             4,
         );
 
+        // Растягиваем «стеклянную» рамку на всю клиентскую область, чтобы размытие было видно под интерфейсом
         let m = if glass {
             DwmMargins { left: -1, right: -1, top: -1, bottom: -1 }
         } else {
@@ -369,6 +407,10 @@ pub fn set_window_backdrop(hwnd: isize, glass: bool, dark: bool) -> bool {
     }
 }
 
+// ============================================================================
+// Ядро Windows NT (ntdll.dll) — прямой замер разрешения системного таймера ОС
+// ============================================================================
+
 #[link(name = "ntdll")]
 unsafe extern "system" {
     fn NtQueryTimerResolution(
@@ -378,6 +420,8 @@ unsafe extern "system" {
     ) -> i32;
 }
 
+/// Возвращает `(текущий_тик_мс, макс_точность_мс, стандартный_тик_мс)` через `NtQueryTimerResolution`.
+/// Значения ядра NT возвращаются в единицах по 100 наносекунд (1 мс = 10 000 единиц).
 pub fn query_nt_timer_resolution() -> Option<(f64, f64, f64)> {
     let mut coarsest_100ns: u32 = 0;
     let mut finest_100ns: u32 = 0;
@@ -393,11 +437,13 @@ pub fn query_nt_timer_resolution() -> Option<(f64, f64, f64)> {
     }
 }
 
+/// Проверяет, добавлен ли пункт «Кто блокирует файл? (SysPulse)» в контекстное меню ПКМ Windows (HKCU, без UAC)
 pub fn is_context_menu_installed() -> bool {
     let hkcu = winreg::RegKey::predef(winreg::enums::HKEY_CURRENT_USER);
     hkcu.open_subkey(r"Software\Classes\*\shell\SysPulseLockCheck").is_ok()
 }
 
+/// Добавляет или удаляет пункт «Кто блокирует файл? (SysPulse)» в меню ПКМ для всех файлов (без прав администратора)
 pub fn set_context_menu_installed(enable: bool) -> Result<String> {
     let hkcu = winreg::RegKey::predef(winreg::enums::HKEY_CURRENT_USER);
     let key_path = r"Software\Classes\*\shell\SysPulseLockCheck";
@@ -419,3 +465,129 @@ pub fn set_context_menu_installed(enable: bool) -> Result<String> {
     Ok("Пункт «Кто блокирует файл? (SysPulse)» добавлен в меню ПКМ Windows!".into())
 }
 
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+struct WinRect {
+    left: i32,
+    top: i32,
+    right: i32,
+    bottom: i32,
+}
+
+#[repr(C)]
+struct MonitorInfo {
+    cb_size: u32,
+    rc_monitor: WinRect,
+    rc_work: WinRect,
+    dw_flags: u32,
+}
+
+#[link(name = "user32")]
+unsafe extern "system" {
+    fn FindWindowW(class_name: *const u16, window_name: *const u16) -> isize;
+    fn GetActiveWindow() -> isize;
+    fn ReleaseCapture() -> i32;
+    fn SendMessageW(hwnd: isize, msg: u32, wparam: usize, lparam: isize) -> isize;
+    fn PostMessageW(hwnd: isize, msg: u32, wparam: usize, lparam: isize) -> i32;
+    fn ShowWindow(hwnd: isize, cmd_show: i32) -> i32;
+    fn IsZoomed(hwnd: isize) -> i32;
+    fn GetWindowRect(hwnd: isize, rect: *mut WinRect) -> i32;
+    fn MonitorFromWindow(hwnd: isize, flags: u32) -> isize;
+    fn GetMonitorInfoW(hmonitor: isize, lpmi: *mut MonitorInfo) -> i32;
+}
+
+static SAVED_WINDOW_RECT: std::sync::Mutex<Option<WinRect>> = std::sync::Mutex::new(None);
+
+/// Возвращает HWND главного окна SysPulse для применения Windows 11 Acrylic (Liquid Glass) и кастомной шапки
+pub fn find_own_window_hwnd() -> Option<isize> {
+    let title = to_wide("SysPulse");
+    let h = unsafe { FindWindowW(std::ptr::null(), title.as_ptr()) };
+    if h != 0 {
+        return Some(h);
+    }
+    let a = unsafe { GetActiveWindow() };
+    if a != 0 { Some(a) } else { None }
+}
+
+pub fn drag_window(hwnd: isize) {
+    unsafe {
+        ReleaseCapture();
+        SendMessageW(hwnd, 0x00A1 /* WM_NCLBUTTONDOWN */, 2 /* HTCAPTION */, 0);
+        // Windows поглощает WM_LBUTTONUP внутри цикла перетаскивания, из-за чего
+        // Slint TouchArea оставался в состоянии mouse-grab и блокировал все клики.
+        // Отправляем синтетический WM_LBUTTONUP, чтобы Slint мгновенно отпустил захват мыши!
+        PostMessageW(hwnd, 0x0202 /* WM_LBUTTONUP */, 0, 0);
+    }
+}
+
+pub fn minimize_window(hwnd: isize) {
+    unsafe {
+        ShowWindow(hwnd, 6 /* SW_MINIMIZE */);
+    }
+}
+
+/// Разворачивает/восстанавливает окно без белой рамки Windows (в безрамочном режиме — строго по рабочей области монитора `rcWork`).
+/// Возвращает новое состояние `is_maximized`.
+pub fn toggle_maximize_window(hwnd: isize, frameless: bool) -> bool {
+    unsafe {
+        if !frameless {
+            if IsZoomed(hwnd) != 0 {
+                ShowWindow(hwnd, 9 /* SW_RESTORE */);
+                return false;
+            } else {
+                ShowWindow(hwnd, 3 /* SW_MAXIMIZE */);
+                return true;
+            }
+        }
+
+        let mut guard = SAVED_WINDOW_RECT.lock().unwrap();
+        if let Some(prev) = guard.take() {
+            // Восстанавливаем исходный размер и позицию окна (без изменения GWL_STYLE!)
+            SetWindowPos(
+                hwnd,
+                0,
+                prev.left,
+                prev.top,
+                (prev.right - prev.left).max(960),
+                (prev.bottom - prev.top).max(600),
+                SWP_NOZORDER,
+            );
+            false
+        } else {
+            // Сохраняем текущий размер и разворачиваем ровно на рабочую область монитора (над панелью задач, без белой рамки!)
+            let mut cur = WinRect::default();
+            if GetWindowRect(hwnd, &mut cur) != 0 {
+                *guard = Some(cur);
+            }
+            let hmon = MonitorFromWindow(hwnd, 2 /* MONITOR_DEFAULTTONEAREST */);
+            let mut mi = MonitorInfo {
+                cb_size: std::mem::size_of::<MonitorInfo>() as u32,
+                rc_monitor: WinRect::default(),
+                rc_work: WinRect::default(),
+                dw_flags: 0,
+            };
+            if hmon != 0 && GetMonitorInfoW(hmon, &mut mi) != 0 {
+                let r = mi.rc_work;
+                SetWindowPos(
+                    hwnd,
+                    0,
+                    r.left,
+                    r.top,
+                    r.right - r.left,
+                    r.bottom - r.top,
+                    SWP_NOZORDER,
+                );
+                true
+            } else {
+                ShowWindow(hwnd, 3 /* SW_MAXIMIZE */);
+                true
+            }
+        }
+    }
+}
+
+pub fn close_window(hwnd: isize) {
+    unsafe {
+        PostMessageW(hwnd, 0x0010 /* WM_CLOSE */, 0, 0);
+    }
+}

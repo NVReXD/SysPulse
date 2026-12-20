@@ -1,3 +1,8 @@
+// Модуль 7: Встроенный диспетчер процессов (user-mode аналог Process Hacker 2).
+// Реализует Базу (снимок процессов, CPU/RAM, поиск, фильтр системных) и Лёгкие функции:
+// завершение процесса / дерева, заморозка и разморозка (NtSuspendProcess / NtResumeProcess),
+// смена приоритета CPU (SetPriorityClass).
+
 use crate::win32::CREATE_NO_WINDOW;
 use serde::{Deserialize, Serialize};
 use std::os::windows::process::CommandExt;
@@ -24,6 +29,8 @@ pub struct ProcessEntry {
     pub is_system: bool,
 }
 
+/// Определяет, относится ли процесс к системным процессам Windows
+/// по эталонным путям (`System32` / `SysWOW64` / `SystemApps`) или системным именам.
 pub fn is_system_process(name: &str, exe_path: &str) -> bool {
     let lower_name = name.trim().to_lowercase();
     if matches!(
@@ -51,6 +58,9 @@ pub fn is_system_process(name: &str, exe_path: &str) -> bool {
         || p.contains(r"\windows\systemapps\")
 }
 
+/// Собирает актуальный снимок всех запущенных процессов через `sysinfo`.
+/// Завершившиеся процессы автоматически удаляются (`remove_dead_processes = true`),
+/// CPU и RAM обновляются в реальном времени, а неизменные `exe` и `cmd` читаются только для новых PID.
 pub fn collect_processes(sys: &mut System) -> Vec<ProcessEntry> {
     let kind = ProcessRefreshKind::nothing()
         .with_cpu()
@@ -87,6 +97,7 @@ pub fn collect_processes(sys: &mut System) -> Vec<ProcessEntry> {
     out
 }
 
+/// Фильтрует и сортирует список процессов по заданным критериям и направлению (`ascending`).
 pub fn filter_and_sort_processes(
     all: &[ProcessEntry],
     needle: &str,
@@ -140,6 +151,7 @@ pub fn filter_and_sort_processes(
     list
 }
 
+/// Строит плоский список `(ProcessEntry, depth)` для отображения дерева процессов (PID / PPID).
 pub fn build_process_tree(list: &[ProcessEntry]) -> Vec<(ProcessEntry, usize)> {
     use std::collections::{HashMap, HashSet};
     let present: HashSet<u32> = list.iter().map(|p| p.pid).collect();
@@ -179,7 +191,7 @@ pub fn build_process_tree(list: &[ProcessEntry]) -> Vec<(ProcessEntry, usize)> {
     for r in roots {
         dfs(r, 0, &children, &mut visited, &mut out);
     }
-
+    // Если вдруг остались циклы — дописываем их на верхнем уровне
     for p in list {
         if !visited.contains(&p.pid) {
             dfs(p, 0, &children, &mut visited, &mut out);
@@ -188,6 +200,7 @@ pub fn build_process_tree(list: &[ProcessEntry]) -> Vec<(ProcessEntry, usize)> {
     out
 }
 
+/// Расширенная сводка одного процесса (дисковый I/O, дескрипторы, маска ядер CPU).
 #[derive(Debug, Clone, Default)]
 pub struct ProcessDetails {
     pub read_mb: f64,
@@ -198,18 +211,22 @@ pub struct ProcessDetails {
     pub system_mask: Option<usize>,
 }
 
+/// Информация о потоке процесса.
 #[derive(Debug, Clone)]
 pub struct ThreadInfo {
     pub tid: u32,
     pub base_priority: i32,
 }
 
+/// Информация о службе Windows, связанной с процессом.
 #[derive(Debug, Clone)]
 pub struct ServiceEntry {
     pub name: String,
     pub display_name: String,
     pub state: String,
 }
+
+// --- Прямые FFI-вызовы ntdll.dll и kernel32.dll для заморозки, приоритетов, Affinity, EcoQoS, IO, DLL и потоков ---
 
 #[link(name = "kernel32")]
 unsafe extern "system" {
@@ -286,6 +303,7 @@ const PROCESS_POWER_THROTTLING_EXECUTION_SPEED: u32 = 0x1;
 const TH32CS_SNAPTHREAD: u32 = 0x0000_0004;
 const LIST_MODULES_ALL: u32 = 0x03;
 
+/// Устанавливает маску привязки процесса к логическим ядрам CPU (`Affinity`).
 pub fn set_process_affinity(pid: u32, mask: usize, label: &str) -> Result<String, String> {
     if pid == 0 || pid == 4 {
         return Err("Нельзя менять привязку ядер для PID 0/4.".into());
@@ -308,6 +326,7 @@ pub fn set_process_affinity(pid: u32, mask: usize, label: &str) -> Result<String
     }
 }
 
+/// Включает или выключает режим энергосбережения **EcoQoS / Efficiency Mode**.
 pub fn set_process_ecoqos(pid: u32, enable: bool) -> Result<String, String> {
     if pid == 0 || pid == 4 {
         return Err("Нельзя менять EcoQoS для PID 0/4.".into());
@@ -341,6 +360,7 @@ pub fn set_process_ecoqos(pid: u32, enable: bool) -> Result<String, String> {
     }
 }
 
+/// Читает дисковый I/O, число открытых дескрипторов (Handles) и маску привязки ядер CPU.
 pub fn query_process_details(pid: u32) -> ProcessDetails {
     let mut d = ProcessDetails::default();
     if pid == 0 || pid == 4 {
@@ -382,6 +402,7 @@ pub fn query_process_details(pid: u32) -> ProcessDetails {
     d
 }
 
+/// Возвращает список путей всех загруженных DLL/модулей в процессе (`EnumProcessModulesEx`).
 pub fn list_process_modules(pid: u32) -> Vec<String> {
     let mut out = Vec::new();
     if pid == 0 || pid == 4 {
@@ -420,6 +441,7 @@ pub fn list_process_modules(pid: u32) -> Vec<String> {
     out
 }
 
+/// Возвращает список потоков (TID и базовый приоритет), принадлежащих указанному процессу.
 pub fn list_process_threads(pid: u32) -> Vec<ThreadInfo> {
     let mut out = Vec::new();
     unsafe {
@@ -455,6 +477,7 @@ pub fn list_process_threads(pid: u32) -> Vec<ThreadInfo> {
     out
 }
 
+/// Возвращает список служб Windows, запущенных в рамках указанного PID (актуально для `svchost.exe`).
 pub fn list_services_for_pid(pid: u32) -> Vec<ServiceEntry> {
     let script = format!(
         r#"
@@ -580,6 +603,8 @@ const SHGFI_SMALLICON: u32 = 0x0000_0001;
 const BI_RGB: u32 = 0;
 const DIB_RGB_COLORS: u32 = 0;
 
+/// Извлекает маленькую иконку (16×16 RGBA) из `.exe`-файла через Windows Shell API.
+/// Возвращает `(width, height, rgba_bytes)` или `None`, если иконка недоступна.
 pub fn extract_exe_icon_rgba(exe_path: &str) -> Option<(usize, usize, Vec<u8>)> {
     if exe_path.trim().is_empty() {
         return None;
@@ -628,7 +653,7 @@ pub fn extract_exe_icon_rgba(exe_path: &str) -> Option<(usize, usize, Vec<u8>)> 
             header: BitmapInfoHeader {
                 size: std::mem::size_of::<BitmapInfoHeader>() as u32,
                 width: W as i32,
-                height: -(H as i32),
+                height: -(H as i32), // top-down DIB
                 planes: 1,
                 bit_count: 32,
                 compression: BI_RGB,
@@ -669,6 +694,7 @@ pub fn extract_exe_icon_rgba(exe_path: &str) -> Option<(usize, usize, Vec<u8>)> 
             return None;
         }
 
+        // BGRA -> RGBA
         let mut has_alpha = false;
         for px in bgra.chunks_exact_mut(4) {
             px.swap(0, 2);
@@ -700,6 +726,7 @@ pub const PRIORITY_NORMAL: u32 = 0x0000_0020;
 pub const PRIORITY_ABOVE_NORMAL: u32 = 0x0000_8000;
 pub const PRIORITY_HIGH: u32 = 0x0000_0080;
 
+/// Замораживает (`suspend = true`) или размораживает (`suspend = false`) процесс по PID.
 pub fn set_process_suspended(pid: u32, suspend: bool) -> Result<String, String> {
     if pid == 0 || pid == 4 {
         return Err("Нельзя замораживать системное ядро (PID 0/4).".into());
@@ -730,6 +757,7 @@ pub fn set_process_suspended(pid: u32, suspend: bool) -> Result<String, String> 
     }
 }
 
+/// Устанавливает класс приоритета CPU для процесса по PID.
 pub fn set_process_priority(pid: u32, class: u32, label: &str) -> Result<String, String> {
     if pid == 0 || pid == 4 {
         return Err("Нельзя менять приоритет системного ядра (PID 0/4).".into());
@@ -789,6 +817,8 @@ const TOKEN_QUERY: u32 = 0x0008;
 const SE_PRIVILEGE_ENABLED: u32 = 0x0000_0002;
 const PROCESS_TERMINATE: u32 = 0x0001;
 
+/// Включает `SeDebugPrivilege` для текущего процесса (максимум user-mode прав при запуске от Администратора).
+/// Безопасный официальный Win32 API: не требует драйверов и не конфликтует с античитами.
 pub fn enable_se_debug_privilege() {
     static ONCE: std::sync::Once = std::sync::Once::new();
     ONCE.call_once(|| unsafe {
@@ -838,6 +868,8 @@ fn terminate_single_pid_direct(pid: u32) -> bool {
     false
 }
 
+/// Завершает процесс (`tree = false`) или всё дерево дочерних процессов (`tree = true`).
+/// Использует максимум user-mode прав: `SeDebugPrivilege` + прямой Win32 `TerminateProcess` с резервным `taskkill /F`.
 pub fn terminate_process(pid: u32, tree: bool) -> Result<String, String> {
     if pid == 0 || pid == 4 {
         return Err("Нельзя завершать системное ядро (PID 0/4).".into());
@@ -849,7 +881,7 @@ pub fn terminate_process(pid: u32, tree: bool) -> Result<String, String> {
     }
 
     if tree {
-
+        // Сначала пробуем напрямую завершить всех потомков (снизу вверх) и сам корневой PID
         let mut sys = System::new();
         let all = collect_processes(&mut sys);
         let mut to_kill = Vec::new();
@@ -882,6 +914,7 @@ pub fn terminate_process(pid: u32, tree: bool) -> Result<String, String> {
         }
     }
 
+    // Резервный вариант — системный taskkill /F (если процесс требует иной дескриптор)
     let pid_s = pid.to_string();
     let args: Vec<&str> = if tree {
         vec!["/PID", &pid_s, "/T", "/F"]
@@ -1010,4 +1043,3 @@ mod tests {
         assert_eq!((tree[2].0.pid, tree[2].1), (30, 2));
     }
 }
-

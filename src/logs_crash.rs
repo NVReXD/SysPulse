@@ -1,3 +1,5 @@
+// Модуль 4: Быстрый парсер больших логов (.log / .txt) и анализ краш-репортов Windows (Minidump / Report.wer).
+
 use serde::{Deserialize, Serialize};
 use std::env;
 use std::fs::{self, File};
@@ -18,13 +20,14 @@ pub struct LogSummary {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CrashReport {
-    pub source: String,
+    pub source: String, // Minidump / WER
     pub app_or_module: String,
     pub event_type: String,
     pub timestamp: String,
     pub path: String,
 }
 
+/// Потоково разбирает текстовый лог-файл любого размера без загрузки целиком в ОЗУ
 pub fn analyze_log_file(path: &Path) -> LogSummary {
     let mut sum = LogSummary {
         file_name: path.file_name().map(|s| s.to_string_lossy().to_string()).unwrap_or_default(),
@@ -55,6 +58,7 @@ pub fn analyze_log_file(path: &Path) -> LogSummary {
     sum
 }
 
+/// Парсит содержимое файла Report.wer (формат ключ=значение Windows Error Reporting)
 pub fn parse_wer_content(content: &str, path_str: &str) -> CrashReport {
     let mut app = "Неизвестно".to_string();
     let mut event_type = "AppCrash".to_string();
@@ -84,9 +88,11 @@ pub fn parse_wer_content(content: &str, path_str: &str) -> CrashReport {
     }
 }
 
+/// Сканирует Minidump (BSOD) и архив отчётов WER Windows
 pub fn scan_crash_reports() -> Vec<CrashReport> {
     let mut reports = Vec::new();
 
+    // 1. Поиск BSOD-дампов (C:\Windows\Minidump)
     let minidump_dir = PathBuf::from(r"C:\Windows\Minidump");
     if let Ok(entries) = fs::read_dir(&minidump_dir) {
         for e in entries.flatten() {
@@ -103,6 +109,7 @@ pub fn scan_crash_reports() -> Vec<CrashReport> {
         }
     }
 
+    // 2. Поиск отчётов WER (Report.wer)
     let local = env::var("LOCALAPPDATA").map(PathBuf::from).unwrap_or_default();
     let wer_dirs = [
         PathBuf::from(r"C:\ProgramData\Microsoft\Windows\WER\ReportArchive"),
@@ -119,7 +126,7 @@ pub fn scan_crash_reports() -> Vec<CrashReport> {
             }
             if entry.file_name().to_string_lossy().eq_ignore_ascii_case("Report.wer") {
                 if let Ok(bytes) = fs::read(entry.path()) {
-
+                    // WER-файлы часто бывают в UTF-16LE или UTF-8
                     let text = decode_wer_bytes(&bytes);
                     reports.push(parse_wer_content(&text, &entry.path().display().to_string()));
                 }
@@ -142,6 +149,7 @@ fn decode_wer_bytes(bytes: &[u8]) -> String {
     }
 }
 
+/// Разбирает выбранный краш-репорт (Report.wer в UTF-16LE/UTF-8 или BSOD .dmp) в подробную читаемую сводку
 pub fn inspect_crash_report(path: &Path) -> LogSummary {
     let fname = path
         .file_name()
@@ -168,6 +176,7 @@ pub fn inspect_crash_report(path: &Path) -> LogSummary {
             };
             sum.sample_errors.push(format!("Тип дампа: {} | Размер: {} КБ", header, bytes.len() / 1024));
 
+            // Извлекаем уникальные упоминания драйверов (.sys) из ASCII-строк дампа (до 20 штук)
             let mut drivers = Vec::new();
             let mut cur = String::new();
             for &b in bytes.iter().take(512 * 1024) {
@@ -193,6 +202,7 @@ pub fn inspect_crash_report(path: &Path) -> LogSummary {
         return sum;
     }
 
+    // Разбор текстового файла Report.wer (поддержка UTF-16 LE и UTF-8)
     let mut sum = LogSummary {
         file_name: fname,
         file_path: fpath,
@@ -240,6 +250,7 @@ pub fn inspect_crash_report(path: &Path) -> LogSummary {
             }
         }
 
+        // Добавляем расшифрованные сигнатуры проблемы (сбойный модуль, код исключения, смещение и т.д.)
         for (idx, val) in sig_vals {
             let label = sig_names
                 .get(&idx)
@@ -257,17 +268,19 @@ pub fn inspect_crash_report(path: &Path) -> LogSummary {
     sum
 }
 
+/// Запись системного журнала событий Windows (Event Viewer) или отчёт LiveKernelEvent.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct WinEventEntry {
-    pub log_name: String,
-    pub level: String,
+    pub log_name: String,     // System / Application / LiveKernel
+    pub level: String,        // Critical / Error / Warning
     pub event_id: u32,
     pub provider: String,
     pub time_created: String,
     pub message: String,
-    pub hint: String,
+    pub hint: String,         // Понятная расшифровка известных критических событий
 }
 
+/// Даёт краткую человекопонятную подсказку по известным критическим событиям Windows.
 pub fn classify_win_event_hint(provider: &str, event_id: u32, message: &str) -> String {
     let prov = provider.to_lowercase();
     let msg = message.to_lowercase();
@@ -301,6 +314,7 @@ pub fn classify_win_event_hint(provider: &str, event_id: u32, message: &str) -> 
     String::new()
 }
 
+/// Парсит JSON-массив (или одиночный объект), возвращаемый PowerShell `ConvertTo-Json`.
 pub fn parse_win_events_json(raw: &str) -> Vec<WinEventEntry> {
     #[derive(Deserialize)]
     struct RawEv {
@@ -348,9 +362,12 @@ pub fn parse_win_events_json(raw: &str) -> Vec<WinEventEntry> {
         .collect()
 }
 
+/// Собирает критические события и ошибки из журналов Windows (System / Application за 7 дней)
+/// и отчёты LiveKernelEvent (`C:\Windows\LiveKernelReports\*.dmp`).
 pub fn scan_windows_events(max_count: usize) -> Vec<WinEventEntry> {
     let mut entries: Vec<WinEventEntry> = Vec::new();
 
+    // 1. Живые отчёты ядра LiveKernelReports (часто содержат WATCHDOG / WHEA дампы)
     let lkr_dir = PathBuf::from(r"C:\Windows\LiveKernelReports");
     if lkr_dir.exists() {
         for e in WalkDir::new(&lkr_dir).max_depth(2).into_iter().filter_map(|x| x.ok()) {
@@ -372,6 +389,7 @@ pub fn scan_windows_events(max_count: usize) -> Vec<WinEventEntry> {
         }
     }
 
+    // 2. Критические события, ошибки и важные предупреждения из System / Application за последние 7 дней
     let script = format!(
         r#"
 $ErrorActionPreference = 'SilentlyContinue'
@@ -403,6 +421,7 @@ if ($events) {{ $events | ConvertTo-Json -Depth 3 -Compress }}
     entries
 }
 
+/// Форматирует список событий Windows в сводку `LogSummary` для прикрепления к «Отчёту для ИИ».
 pub fn win_events_to_log_summary(events: &[WinEventEntry]) -> LogSummary {
     let mut sum = LogSummary {
         file_name: "Windows Event Viewer (7 дней)".into(),
@@ -457,4 +476,3 @@ mod tests {
         assert_eq!(sum.warnings, 1);
     }
 }
-

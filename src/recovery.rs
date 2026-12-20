@@ -1,3 +1,6 @@
+// Модуль 3: Кнопки системного восстановления Windows (требуют прав администратора UAC):
+// Точка восстановления, sfc /scannow, DISM /RestoreHealth и chkdsk /f /r с живым логом.
+
 use crate::win32::{CREATE_NO_WINDOW, local_hms, run_powershell};
 use crossbeam_channel::Sender;
 use std::io::{BufRead, BufReader};
@@ -13,6 +16,7 @@ pub enum RecoveryAction {
     ChkdskSystem,
 }
 
+/// Выполняет выбранную системную операцию и построчно отправляет вывод в интерфейс через канал
 pub fn run_recovery_action(action: RecoveryAction, tx: Sender<String>) {
     let _ = tx.send(format!("[{}] Запуск операции: {:?}...", local_hms(), action));
 
@@ -38,7 +42,7 @@ pub fn run_recovery_action(action: RecoveryAction, tx: Sender<String>) {
             stream_cmd("DISM.exe", &["/Online", "/Cleanup-Image", "/RestoreHealth"], &tx);
         }
         RecoveryAction::ChkdskSystem => {
-
+            // Для системного диска C: chkdsk /f /r запрашивает Y/N для планирования при перезагрузке
             let res = run_powershell("echo Y | chkdsk C: /f /r");
             match res {
                 Ok(out) => {
@@ -81,4 +85,3 @@ fn stream_cmd(program: &str, args: &[&str], tx: &Sender<String>) {
     }
     let _ = child.wait();
 }
-

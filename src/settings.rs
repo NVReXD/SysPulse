@@ -1,3 +1,7 @@
+// Модуль настроек приложения с поддержкой портативного режима (Portable Mode).
+// Если рядом с SysPulse.exe лежит файл `portable.flag`, все настройки и снимки
+// сохраняются прямо в папке программы (удобно для запуска с флешки).
+
 use crate::i18n::Lang;
 use serde::{Deserialize, Serialize};
 use std::env;
@@ -16,6 +20,7 @@ impl Default for ThemeMode {
     }
 }
 
+/// Набор фирменных акцентных цветов интерфейса
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum AccentPreset {
     Indigo,
@@ -31,6 +36,7 @@ impl Default for AccentPreset {
     }
 }
 
+/// Режим расположения навигации: классическое боковое меню (Макет 2) или верхняя панель + 3-колоночный дашборд (Макет 3)
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum NavLayout {
     Sidebar,
@@ -69,14 +75,15 @@ pub struct AppSettings {
     pub ui_scale: f32,
     #[serde(default)]
     pub liquid_glass: bool,
-
+    /// Сила прозрачности Liquid Glass (0.15 = почти непрозрачное стекло, 1.0 = максимальная прозрачность)
     #[serde(default = "default_glass_strength")]
     pub glass_strength: f32,
     #[serde(default)]
     pub accent: AccentPreset,
     #[serde(default)]
     pub custom_titlebar: bool,
-
+    /// ID встроенного пресета (например, `builtin:catppuccin_mocha`) или имя `.json`-файла из папки `themes/`.
+    /// Пустая строка — стандартная тема (Тёмная / Светлая).
     #[serde(default)]
     pub custom_theme: String,
     #[serde(default = "default_true")]
@@ -127,7 +134,8 @@ pub struct SettingsService {
 }
 
 impl SettingsService {
-
+    /// Определяет рабочую директорию настроек:
+    /// при наличии `portable.flag` рядом с .exe включается портативный режим.
     pub fn new() -> Self {
         let exe_dir = env::current_exe()
             .ok()
@@ -187,4 +195,3 @@ impl SettingsService {
         }
     }
 }
-

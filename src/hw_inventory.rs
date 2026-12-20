@@ -1,3 +1,9 @@
+// Приватная глубокая аппаратная инвентаризация (Local-Only).
+// Собирает максимальные сведения о железе (SMBIOS UUID, материнская плата, BIOS,
+// каждая планка ОЗУ с парт-номером и серийником, NVMe/SSD, мониторы EDID, MAC-адреса)
+// исключительно через read-only WMI/CIM без драйверов.
+// ВАЖНО: эти данные НИКОГДА не передаются в SystemSnapshot, Отчёт для ИИ, HTML-паспорт или JSON-снимки.
+
 use crate::win32::run_powershell;
 use serde::Deserialize;
 
@@ -61,6 +67,7 @@ pub struct PrivateHardwareInventory {
     pub nics: Vec<NicMacInfo>,
 }
 
+/// Маскирует серийный номер / UUID / MAC для безопасной демонстрации экрана
 pub fn mask_sensitive(val: &str, hide: bool) -> String {
     let trimmed = val.trim();
     if trimmed.is_empty() || trimmed == "н/д" || trimmed == "—" {
@@ -78,6 +85,7 @@ pub fn mask_sensitive(val: &str, hide: bool) -> String {
     format!("{}••••••{}", prefix, suffix)
 }
 
+/// Декодирует массив ASCII-кодов u16 из WmiMonitorID в чистую строку
 pub fn decode_edid_u16_array(arr: &[u16]) -> String {
     arr.iter()
         .take_while(|&&c| c != 0)
@@ -195,6 +203,7 @@ fn clean_opt(s: Option<String>) -> String {
         .unwrap_or_else(|| "—".to_string())
 }
 
+/// Собирает полный приватный дамп аппаратной конфигурации через read-only PowerShell CIM/WMI (без драйверов)
 pub fn collect_private_hardware_inventory() -> PrivateHardwareInventory {
     let mut inv = PrivateHardwareInventory {
         collected_at: chrono::Local::now().format("%Y-%m-%d %H:%M:%S").to_string(),
@@ -342,7 +351,7 @@ $bdate = if ($bi.ReleaseDate) { $bi.ReleaseDate.ToString('yyyy-MM-dd') } else { 
                     .into_iter()
                     .map(|n| {
                         let raw_mbps = n.speed.unwrap_or(0) / 1_000_000;
-
+                        // Windows WMI возвращает i64::MAX (9223372036854 Мбит/с) для отключённых адаптеров — отфильтровываем
                         let speed_mbps = if raw_mbps > 100_000 { 0 } else { raw_mbps };
                         NicMacInfo {
                             name: clean_opt(n.name),
@@ -358,6 +367,7 @@ $bdate = if ($bi.ReleaseDate) { $bi.ReleaseDate.ToString('yyyy-MM-dd') } else { 
     inv
 }
 
+/// Форматирует локальный текстовый отчёт (для ручного копирования пользователем)
 pub fn format_private_inventory_text(inv: &PrivateHardwareInventory, hide_serials: bool) -> String {
     let mut s = format!(
         "=== SysPulse Private Hardware Inventory (LOCAL-ONLY, {}) ===\n\
@@ -451,4 +461,3 @@ mod tests {
         assert!(!masked.contains("345678"));
     }
 }
-

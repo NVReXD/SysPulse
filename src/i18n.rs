@@ -1,3 +1,6 @@
+// Модуль локализации (RU / EN) и встроенного словаря всплывающих подсказок
+// Позволяет переключать язык интерфейса на лету и объяснять сложные термины простым языком.
+
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -12,6 +15,7 @@ impl Default for Lang {
     }
 }
 
+/// Возвращает локализованную строку по ключу (русский или английский)
 pub fn tr(lang: Lang, ru: &'static str, en: &'static str) -> &'static str {
     match lang {
         Lang::Ru => ru,
@@ -19,6 +23,7 @@ pub fn tr(lang: Lang, ru: &'static str, en: &'static str) -> &'static str {
     }
 }
 
+/// Возвращает понятное объяснение технического термина для всплывающей подсказки (?)
 pub fn term_tooltip(lang: Lang, term: &str) -> &'static str {
     match (term, lang) {
         ("Vmin Shift", Lang::Ru) => "Ошибка микрокода процессоров Intel 13/14 поколений (особенно i7/i9), вызывающая завышенное напряжение и постепенную деградацию кристалла. Лечится обновлением BIOS до ревизии микрокода 0x129 / 0x12B и новее.",
@@ -69,4 +74,3 @@ pub fn term_tooltip(lang: Lang, term: &str) -> &'static str {
         _ => "Системный параметр диагностики Windows.",
     }
 }
-

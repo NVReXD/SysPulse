@@ -1,0 +1,110 @@
+// Палитра SysPulse v2.0 — 9 контрастных, отчётливо разных тем + Liquid Glass Acrylic
+// theme-id: 0=Dark, 1=Light, 2=Catppuccin Mocha, 3=Tokyo Night, 4=Nord, 5=OLED Black, 6=Light Frost, 7=Emerald Forest, 8=Crimson Obsidian
+// accent-id: 0=Lavender, 1=Emerald, 2=Cyan, 3=Amber, 4=Crimson
+
+export global Theme {
+    in-out property <int> theme-id: 2;
+    in-out property <int> accent-id: 0;
+    in-out property <bool> animations-enabled: true;
+    in-out property <bool> liquid-glass: false;
+    in-out property <float> glass-strength: 0.65;
+
+    out property <bool> is-light: theme-id == 1 || theme-id == 6;
+
+    out property <float> bg-alpha: max(0.28, min(0.95, 1.0 - glass-strength * 0.62));
+    out property <float> sidebar-alpha: max(0.38, min(0.96, 1.0 - glass-strength * 0.50));
+    out property <float> surface-alpha: max(0.48, min(0.97, 1.0 - glass-strength * 0.40));
+
+    out property <color> bg-base:
+        theme-id == 1 ? #f4f6fb :
+        theme-id == 6 ? #e6effb :
+        theme-id == 2 ? #1e1e2e :
+        theme-id == 3 ? #10172a :
+        theme-id == 4 ? #2e3440 :
+        theme-id == 5 ? #000000 :
+        theme-id == 7 ? #0b1512 :
+        theme-id == 8 ? #160c10 :
+        #11131a;
+
+    out property <color> sidebar-base:
+        theme-id == 1 ? #ffffff :
+        theme-id == 6 ? #f1f6ff :
+        theme-id == 2 ? #181825 :
+        theme-id == 3 ? #0b1120 :
+        theme-id == 4 ? #242933 :
+        theme-id == 5 ? #050508 :
+        theme-id == 7 ? #08100d :
+        theme-id == 8 ? #10080b :
+        #0d0f15;
+
+    out property <color> surface-base:
+        theme-id == 1 ? #ffffff :
+        theme-id == 6 ? #ffffff :
+        theme-id == 2 ? #27273c :
+        theme-id == 3 ? #18223a :
+        theme-id == 4 ? #3b4252 :
+        theme-id == 5 ? #0d0e14 :
+        theme-id == 7 ? #13231d :
+        theme-id == 8 ? #23141a :
+        #191c26;
+
+    out property <color> surface-hi-base:
+        theme-id == 1 ? #edf1f9 :
+        theme-id == 6 ? #dde9fa :
+        theme-id == 2 ? #313244 :
+        theme-id == 3 ? #212f4f :
+        theme-id == 4 ? #434c5e :
+        theme-id == 5 ? #161822 :
+        theme-id == 7 ? #1a3028 :
+        theme-id == 8 ? #301b23 :
+        #222633;
+
+    out property <color> bg: liquid-glass ? bg-base.with-alpha(bg-alpha) : bg-base;
+    out property <color> sidebar: liquid-glass ? sidebar-base.with-alpha(sidebar-alpha) : sidebar-base;
+    out property <color> surface: liquid-glass ? surface-base.with-alpha(surface-alpha) : surface-base;
+    out property <color> surface-hi: liquid-glass ? surface-hi-base.with-alpha(min(1.0, surface-alpha + 0.08)) : surface-hi-base;
+    out property <color> popup-bg: sidebar-base;
+    out property <color> modal-bg: surface-base;
+
+    out property <color> border:
+        theme-id == 1 ? #d6dfee :
+        theme-id == 6 ? #bfd3ee :
+        theme-id == 2 ? #45475a :
+        theme-id == 3 ? #2b3c63 :
+        theme-id == 4 ? #4c566a :
+        theme-id == 5 ? #202330 :
+        theme-id == 7 ? #244237 :
+        theme-id == 8 ? #472533 :
+        #2c3142;
+
+    out property <color> text:
+        is-light ? #141824 : #e8ecf8;
+
+    out property <color> text-dim:
+        is-light ? #5c677d :
+        theme-id == 3 ? #8aa4d6 :
+        theme-id == 7 ? #8ab8a7 :
+        theme-id == 8 ? #c79aa8 :
+        #9aa3bd;
+
+    out property <color> accent:
+        accent-id == 1 ? #34d399 :
+        accent-id == 2 ? #38bdf8 :
+        accent-id == 3 ? #fbbf24 :
+        accent-id == 4 ? #f87171 :
+        #c099ff;
+
+    out property <color> on-accent: #141522;
+
+    out property <color> accent-soft:
+        accent-id == 1 ? #34d3992b :
+        accent-id == 2 ? #38bdf82b :
+        accent-id == 3 ? #fbbf242b :
+        accent-id == 4 ? #f871712b :
+        #c099ff2b;
+
+    out property <color> cyan: #38bdf8;
+    out property <color> success: #34d399;
+    out property <color> warning: #fbbf24;
+    out property <color> danger: #f87171;
+}

@@ -1,3 +1,6 @@
+// Модуль «Светофор здоровья ПК», AI Export (3 формата + обезличивание),
+// локальная история снимков «До / После» и Diff-сравнение двух JSON-отчётов.
+
 use crate::diagnostics::{BenchmarkResults, SystemDiagnostics};
 use crate::logs_crash::{CrashReport, LogSummary, WinEventEntry};
 use crate::security::SecurityAudit;
@@ -34,6 +37,7 @@ pub struct SystemSnapshot {
     pub inspected_crashes: Vec<LogSummary>,
 }
 
+/// Вычисляет общий «Светофор здоровья ПК» (0-100%) и список конкретных причин, почему статус не зелёный
 pub fn compute_health_score(
     diag: &SystemDiagnostics,
     sec: &SecurityAudit,
@@ -94,6 +98,7 @@ pub fn compute_health_score(
     (score.clamp(0, 100) as u8, reasons)
 }
 
+/// Регистронезависимая замена ASCII-подстроки (для имён ПК и пользователей в любом регистре, например в `hosts`)
 fn replace_case_insensitive(haystack: &str, needle: &str, replacement: &str) -> String {
     if needle.is_empty() {
         return haystack.to_string();
@@ -115,6 +120,8 @@ fn replace_case_insensitive(haystack: &str, needle: &str, replacement: &str) -> 
     out
 }
 
+/// Автоматически обезличивает текст отчёта перед отправкой в нейросеть
+/// (скрывает имя пользователя Windows, имя компьютера и IPv4-адреса — с учётом регистра).
 pub fn anonymize_text(input: &str, username: &str, hostname: &str) -> String {
     let mut out = input.to_string();
     if !username.is_empty() {
@@ -125,7 +132,7 @@ pub fn anonymize_text(input: &str, username: &str, hostname: &str) -> String {
     if !hostname.is_empty() {
         out = replace_case_insensitive(&out, hostname, "<PC_NAME>");
     }
-
+    // Простая замена IPv4-адресов на <IP> (кроме версий драйверов вида 10.0.22621)
     let mut result = String::with_capacity(out.len());
     for token in out.split_inclusive(|c: char| c.is_whitespace() || c == ',' || c == '"' || c == ')') {
         let clean = token.trim_end_matches(|c: char| c.is_whitespace() || c == ',' || c == '"' || c == ')');
@@ -145,6 +152,7 @@ fn is_ipv4_like(s: &str) -> bool {
     parts.len() == 4 && parts.iter().all(|p| p.parse::<u8>().is_ok())
 }
 
+/// Формирует текст отчёта для нейросети в одном из 3 выбранных форматов
 pub fn build_ai_report(snapshot: &SystemSnapshot, format: AiExportFormat, anonymize: bool) -> String {
     let raw = match format {
         AiExportFormat::Json => serde_json::to_string_pretty(snapshot).unwrap_or_default(),
@@ -289,6 +297,7 @@ fn format_markdown_body(s: &SystemSnapshot) -> String {
     md
 }
 
+/// Сохраняет текущий снимок системы в JSON-файл в папке снимков
 pub fn save_snapshot(dir: &Path, snap: &SystemSnapshot) -> Option<String> {
     let fname = format!("snapshot_{}.json", Local::now().format("%Y%m%d_%H%M%S"));
     let path = dir.join(&fname);
@@ -300,6 +309,7 @@ pub fn save_snapshot(dir: &Path, snap: &SystemSnapshot) -> Option<String> {
     None
 }
 
+/// Сравнивает два снимка системы (До / После) и возвращает список отличий
 pub fn diff_snapshots(old: &SystemSnapshot, new: &SystemSnapshot) -> Vec<String> {
     let mut diffs = Vec::new();
     let dh = new.health_score as i32 - old.health_score as i32;
@@ -341,4 +351,3 @@ mod tests {
         assert!(clean.contains("<IP>"));
     }
 }
-

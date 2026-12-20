@@ -1,3 +1,6 @@
+// Модуль 2: Диагностика комплектующих, проверка микрокода Intel 13/14 gen,
+// бенчмарки CPU/RAM/SSD, S.M.A.R.T., драйверы, Event ID 100, игровая готовность и Паспорт ПК.
+
 use crate::win32::{CREATE_NO_WINDOW, query_nt_timer_resolution, run_powershell};
 use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
@@ -44,6 +47,7 @@ pub struct BenchmarkResults {
     pub scheduler_jitter: Option<SchedulerJitterResult>,
 }
 
+/// Информация об износе аккумулятора, активности TRIM и ресурсосбережении железа
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct EnergyLifespanInfo {
     pub has_battery: bool,
@@ -55,6 +59,7 @@ pub struct EnergyLifespanInfo {
     pub recommendation: String,
 }
 
+/// Разрешение системного таймера ядра Windows NT (`NtQueryTimerResolution` из `ntdll.dll`)
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct KernelTimerInfo {
     pub current_ms: f64,
@@ -95,6 +100,7 @@ pub struct SystemDiagnostics {
     pub kernel_timer: KernelTimerInfo,
 }
 
+/// Проверяет, подвержен ли процессор Intel 13/14 поколения проблеме Vmin Shift и устарел ли микрокод (< 0x129)
 pub fn evaluate_intel_microcode(cpu_name: &str, rev: u32) -> MicrocodeStatus {
     let upper = cpu_name.to_uppercase();
     let is_affected = upper.contains("INTEL")
@@ -105,6 +111,7 @@ pub fn evaluate_intel_microcode(cpu_name: &str, rev: u32) -> MicrocodeStatus {
             || upper.contains("14700")
             || upper.contains("14600"));
 
+    // Микрокод 0x129 и 0x12B содержат официальные патчи Intel против Vmin Shift
     let is_outdated = is_affected && rev > 0 && rev < 0x129;
     let rev_hex = if rev > 0 {
         format!("0x{:X}", rev)
@@ -133,6 +140,8 @@ pub fn evaluate_intel_microcode(cpu_name: &str, rev: u32) -> MicrocodeStatus {
     }
 }
 
+/// Декодирует ревизию микрокода из бинарного значения реестра `Update Revision`.
+/// Поддерживает 4-байтовый формат (AMD Ryzen / часть систем) и 8-байтовый формат (Intel).
 pub fn parse_microcode_bytes(bytes: &[u8]) -> u32 {
     if bytes.len() >= 8 {
         let hi = u32::from_le_bytes([bytes[4], bytes[5], bytes[6], bytes[7]]);
@@ -147,6 +156,7 @@ pub fn parse_microcode_bytes(bytes: &[u8]) -> u32 {
     0
 }
 
+/// Читает модель CPU и ревизию микрокода напрямую из реестра Windows
 pub fn read_cpu_microcode() -> MicrocodeStatus {
     let hklm = RegKey::predef(HKEY_LOCAL_MACHINE);
     let Ok(key) = hklm.open_subkey(r"HARDWARE\DESCRIPTION\System\CentralProcessor\0") else {
@@ -166,6 +176,7 @@ pub fn read_cpu_microcode() -> MicrocodeStatus {
     evaluate_intel_microcode(cpu_name.trim(), rev)
 }
 
+/// Собирает быструю диагностическую сводку ПК (без запуска тяжёлых бенчмарков)
 pub fn collect_quick_diagnostics() -> SystemDiagnostics {
     let mut sys = System::new_all();
     sys.refresh_all();
@@ -191,6 +202,7 @@ pub fn collect_quick_diagnostics() -> SystemDiagnostics {
 
     let microcode = read_cpu_microcode();
 
+    // Получаем GPU, материнскую плату, BIOS, S.M.A.R.T., проблемные устройства и Event ID 100 одним быстрым вызовом PowerShell
     let ps_info = run_powershell(
         "$gpu = Get-CimInstance Win32_VideoController -ErrorAction SilentlyContinue | Select-Object -First 1; \
          $mb = Get-CimInstance Win32_BaseBoard -ErrorAction SilentlyContinue | Select-Object -First 1; \
@@ -261,6 +273,7 @@ pub fn collect_quick_diagnostics() -> SystemDiagnostics {
     let smart_healthy = !smart_summary.to_uppercase().contains("PRED FAIL")
         && !smart_summary.to_uppercase().contains("ERROR");
 
+    // Проверяем Game Mode и HAGS прямо из реестра (мгновенно)
     let hkcu = RegKey::predef(HKEY_CURRENT_USER);
     let game_mode_enabled = hkcu
         .open_subkey(r"Software\Microsoft\GameBar")
@@ -275,6 +288,7 @@ pub fn collect_quick_diagnostics() -> SystemDiagnostics {
         .map(|v| v == 2)
         .unwrap_or(false);
 
+    // Проверяем активность команды TRIM для SSD (DisableDeleteNotify == 0 означает, что TRIM включён)
     let ssd_trim_enabled = hklm
         .open_subkey(r"SYSTEM\CurrentControlSet\Control\FileSystem")
         .and_then(|k| k.get_value::<u32, _>("DisableDeleteNotify"))
@@ -301,6 +315,7 @@ pub fn collect_quick_diagnostics() -> SystemDiagnostics {
         "TRIM для SSD активен, запас свободного пространства оптимален для ресурса NAND-памяти.".into()
     };
 
+    // Запрашиваем реальное разрешение системного таймера ядра через ntdll.dll
     let kernel_timer = match query_nt_timer_resolution() {
         Some((cur, finest, coarsest)) => {
             let status_note = if cur <= 1.05 {
@@ -359,6 +374,7 @@ pub fn collect_quick_diagnostics() -> SystemDiagnostics {
     }
 }
 
+/// Запускает многопоточный бенчмарк CPU (1 поток vs все ядра через rayon)
 pub fn run_cpu_benchmark() -> (u128, u128, f64) {
     let work = |seed: u64| -> u64 {
         let mut x = seed.wrapping_add(0x9E37_79B9_7F4A_7C15);
@@ -381,6 +397,7 @@ pub fn run_cpu_benchmark() -> (u128, u128, f64) {
     (single_ms, multi_ms, speedup)
 }
 
+/// Запускает тест скорости и целостности блока RAM (64 МБ)
 pub fn run_ram_benchmark() -> (f64, bool) {
     const SIZE_MB: usize = 64;
     let len = SIZE_MB * 1024 * 1024;
@@ -395,6 +412,7 @@ pub fn run_ram_benchmark() -> (f64, bool) {
     (mb_s, ok)
 }
 
+/// Запускает тест последовательной записи/чтения SSD на временном файле 64 МБ с автоудалением
 pub fn run_ssd_benchmark() -> (f64, f64) {
     const SIZE_MB: usize = 64;
     let tmp_path = env::temp_dir().join("syspulse_ssd_bench.tmp");
@@ -423,6 +441,123 @@ pub fn run_ssd_benchmark() -> (f64, f64) {
     (write_mb_s, read_mb_s)
 }
 
+/// ПОЛНАЯ НАГРУЗКА CPU (All-Core 100% Stress Benchmark, 10 сек или до отмены):
+/// Загружает 100% всех логических потоков смешанной FP64 + целочисленной ALU нагрузкой.
+/// Возвращает (кол-во потоков, итераций/сек млн, итоговый балл, длительность сек).
+pub fn run_cpu_full_stress(duration_secs: u64, cancel: &std::sync::atomic::AtomicBool) -> (usize, f64, u64, f64) {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    let threads = rayon::current_num_threads().max(1);
+    let ops = AtomicU64::new(0);
+    let start = Instant::now();
+    let target = Duration::from_secs(duration_secs.max(3));
+
+    (0..threads).into_par_iter().for_each(|tid| {
+        let mut x = (tid as u64).wrapping_add(0x9E37_79B9_7F4A_7C15);
+        let mut f = 1.000_001_f64 + (tid as f64) * 0.001;
+        let mut local_ops = 0u64;
+        while start.elapsed() < target && !cancel.load(Ordering::Relaxed) {
+            for _ in 0..250_000 {
+                x = x.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+                x ^= x >> 17;
+                f = (f * 1.000_000_3 + 0.000_000_7).sin().abs() + 1.0;
+            }
+            local_ops += 250_000;
+        }
+        std::hint::black_box((x, f));
+        ops.fetch_add(local_ops, Ordering::Relaxed);
+    });
+
+    let elapsed = start.elapsed().as_secs_f64().max(0.01);
+    let total_ops = ops.load(Ordering::Relaxed);
+    let mops_s = (total_ops as f64 / elapsed) / 1_000_000.0;
+    let score = (mops_s * 120.0).round() as u64;
+    (threads, (mops_s * 10.0).round() / 10.0, score, (elapsed * 10.0).round() / 10.0)
+}
+
+/// ПОЛНАЯ НАГРУЗКА RAM (512 МБ Multi-Thread STREAM Triad):
+/// Замеряет реальную многоканальную пропускную способность DDR4/DDR5 (ГБ/с) по всем ядрам.
+pub fn run_ram_stream_stress(cancel: &std::sync::atomic::AtomicBool) -> (f64, bool) {
+    use std::sync::atomic::Ordering;
+    const ELEMS: usize = 32 * 1024 * 1024; // 32M * 8 байт = 256 МБ * 2 массива = 512 МБ
+    let a = vec![1.25f64; ELEMS];
+    let mut b = vec![2.5f64; ELEMS];
+    let scalar = 3.0f64;
+
+    let t = Instant::now();
+    for _pass in 0..4 {
+        if cancel.load(Ordering::Relaxed) {
+            break;
+        }
+        b.par_chunks_mut(262_144)
+            .zip(a.par_chunks(262_144))
+            .for_each(|(bc, ac)| {
+                for (dst, &src) in bc.iter_mut().zip(ac.iter()) {
+                    *dst = *dst + scalar * src;
+                }
+            });
+    }
+    let elapsed = t.elapsed().as_secs_f64().max(0.001);
+    // 4 прохода * (чтение a + чтение b + запись b) = 4 * 3 * 256 МБ = 3072 МБ = 3.0 ГБ
+    let gb_s = ((3.0 / elapsed) * 10.0).round() / 10.0;
+    let ok = (b[0] - (2.5 + 4.0 * 3.0 * 1.25)).abs() < 1e-6 && (b[ELEMS - 1] - b[0]).abs() < 1e-6;
+    (gb_s, ok)
+}
+
+/// ПОЛНЫЙ ТЕСТ SSD (256 МБ Sequential Write/Read + Random 4K IOPS) с автоудалением временного файла
+pub fn run_ssd_full_4k_benchmark(cancel: &std::sync::atomic::AtomicBool) -> (f64, f64, u64) {
+    use std::io::{Seek, SeekFrom};
+    use std::sync::atomic::Ordering;
+    const SIZE_MB: usize = 256;
+    let tmp_path = env::temp_dir().join("syspulse_ssd_full_bench.tmp");
+    let chunk = vec![0x5Au8; 1024 * 1024];
+
+    let tw = Instant::now();
+    if let Ok(mut f) = File::create(&tmp_path) {
+        for _ in 0..SIZE_MB {
+            if cancel.load(Ordering::Relaxed) { break; }
+            let _ = f.write_all(&chunk);
+        }
+        let _ = f.sync_all();
+    }
+    let write_mb_s = ((SIZE_MB as f64 / tw.elapsed().as_secs_f64().max(0.001)) * 10.0).round() / 10.0;
+
+    let tr = Instant::now();
+    if let Ok(mut f) = File::open(&tmp_path) {
+        let mut rbuf = vec![0u8; 1024 * 1024];
+        while !cancel.load(Ordering::Relaxed) {
+            match f.read(&mut rbuf) {
+                Ok(0) | Err(_) => break,
+                Ok(_) => {}
+            }
+        }
+    }
+    let read_mb_s = ((SIZE_MB as f64 / tr.elapsed().as_secs_f64().max(0.001)) * 10.0).round() / 10.0;
+
+    // Random 4K Read IOPS (4096 случайных чтений по 4 КБ)
+    let mut iops = 0u64;
+    if !cancel.load(Ordering::Relaxed) {
+        if let Ok(mut f) = File::open(&tmp_path) {
+            let mut kbuf = [0u8; 4096];
+            let max_blocks = (SIZE_MB as u64 * 1024 * 1024) / 4096;
+            let mut rng = 0x1234_5678_9ABC_DEF0u64;
+            let ti = Instant::now();
+            let mut count = 0u64;
+            for _ in 0..4096 {
+                if cancel.load(Ordering::Relaxed) { break; }
+                rng = rng.wrapping_mul(6364136223846793005).wrapping_add(1);
+                let blk = rng % max_blocks.max(1);
+                if f.seek(SeekFrom::Start(blk * 4096)).is_ok() && f.read_exact(&mut kbuf).is_ok() {
+                    count += 1;
+                }
+            }
+            iops = (count as f64 / ti.elapsed().as_secs_f64().max(0.001)).round() as u64;
+        }
+    }
+    let _ = fs::remove_file(&tmp_path);
+    (write_mb_s, read_mb_s, iops)
+}
+
+/// Вычисляет процент физического износа АКБ по заводской и текущей полной ёмкости
 pub fn compute_battery_wear_pct(design_mwh: u32, full_mwh: u32) -> f64 {
     if design_mwh == 0 || full_mwh >= design_mwh {
         return 0.0;
@@ -431,6 +566,7 @@ pub fn compute_battery_wear_pct(design_mwh: u32, full_mwh: u32) -> f64 {
     (wear.clamp(0.0, 100.0) * 10.0).round() / 10.0
 }
 
+/// Микробенчмарк джиттера планировщика потоков ОС (40 итераций пробуждения `sleep(1 мс)` в микросекундах)
 pub fn run_scheduler_jitter_benchmark() -> SchedulerJitterResult {
     const SAMPLES: usize = 40;
     let target_us = 1000.0_f64;
@@ -467,6 +603,7 @@ pub fn run_scheduler_jitter_benchmark() -> SchedulerJitterResult {
     }
 }
 
+/// Формирует компактные «Характеристики ПК» для копирования в 1 клик
 pub fn format_pc_passport(d: &SystemDiagnostics) -> String {
     let bat_line = if d.energy.has_battery {
         match (d.energy.wear_pct, d.energy.full_charge_capacity_mwh, d.energy.design_capacity_mwh) {
@@ -509,6 +646,7 @@ pub fn format_pc_passport(d: &SystemDiagnostics) -> String {
     )
 }
 
+/// Мгновенный срез живых датчиков GPU (через nvidia-smi) и температуры CPU (ACPI / LibreHardwareMonitor)
 #[derive(Debug, Clone, Default)]
 pub struct LiveGpuThermalSample {
     pub gpu_load_pct: Option<f32>,
@@ -519,6 +657,7 @@ pub struct LiveGpuThermalSample {
     pub cpu_temp_c: Option<f32>,
 }
 
+/// Парсит строку вывода `nvidia-smi --query-gpu=utilization.gpu,temperature.gpu,memory.used,memory.total,clocks.gr --format=csv,noheader,nounits`
 pub fn parse_nvidia_smi_csv(line: &str) -> LiveGpuThermalSample {
     let parts: Vec<&str> = line.split(',').map(|s| s.trim()).collect();
     let mut s = LiveGpuThermalSample::default();
@@ -532,9 +671,11 @@ pub fn parse_nvidia_smi_csv(line: &str) -> LiveGpuThermalSample {
     s
 }
 
+/// Быстро опрашивает датчики видеокарты NVIDIA (`nvidia-smi`) и температуру CPU (если отдаётся ОС или LibreHardwareMonitor)
 pub fn sample_gpu_and_thermal(probe_cpu_temp: bool) -> LiveGpuThermalSample {
     let mut out = LiveGpuThermalSample::default();
 
+    // 1. Быстрый прямой вызов nvidia-smi.exe (без PowerShell, ~15 мс, без прав админа)
     if let Ok(res) = Command::new("nvidia-smi")
         .args([
             "--query-gpu=utilization.gpu,temperature.gpu,memory.used,memory.total,clocks.gr",
@@ -551,6 +692,8 @@ pub fn sample_gpu_and_thermal(probe_cpu_temp: bool) -> LiveGpuThermalSample {
         }
     }
 
+    // 2. Попытка чтения реальной температуры CPU (LibreHardwareMonitor / OpenHardwareMonitor / MSAcpi_ThermalZoneTemperature)
+    // Запускается редко (раз в ~6 сек), отбрасывает заглушки BIOS (< 23°C и > 115°C)
     if probe_cpu_temp {
         let ps = run_powershell(
             "$t = $null; \
@@ -571,6 +714,9 @@ pub fn sample_gpu_and_thermal(probe_cpu_temp: bool) -> LiveGpuThermalSample {
     out
 }
 
+/// Декодирует внутреннюю WDDM-версию драйвера NVIDIA из `Win32_VideoController.DriverVersion`
+/// (например, `32.0.16.2140`) в привычный пользователю номер релиза GeForce (`621.40 (WDDM 32.0.16.2140)`).
+/// Формат NVIDIA WDDM: последние 5 цифр (`CC` и `DDDD`) образуют `XXX.XX`.
 pub fn format_gpu_driver_version(gpu_name: &str, raw_version: &str) -> String {
     let trimmed = raw_version.trim();
     if trimmed.is_empty() || trimmed == "н/д" {
@@ -660,4 +806,3 @@ mod tests {
         );
     }
 }
-

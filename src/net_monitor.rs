@@ -1,3 +1,6 @@
+// Модуль 6: Сетевой монитор (адаптация NetMonitor на базе прямого вызова iphlpapi.dll)
+// + Диагностика сети (пинг и джиттер до шлюза роутера vs внешний узел) и кнопка сброса DNS.
+
 use crate::win32::{CREATE_NO_WINDOW, local_hms, run_powershell};
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
@@ -14,13 +17,13 @@ pub struct SocketRow {
     pub local_addr: String,
     pub remote_addr: String,
     pub state: String,
-    pub scope: String,
+    pub scope: String, // WAN / LAN / Loopback
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct NetEvent {
     pub time: String,
-    pub kind: String,
+    pub kind: String, // [НОВОЕ] / [ЗАКРЫТО]
     pub summary: String,
 }
 
@@ -37,6 +40,8 @@ pub struct PingDiagnostics {
     pub verdict: String,
 }
 
+/// Полный диагностический дамп сетевых адаптеров, маршрутов, DNS/NRPT, MTU и прокси
+/// (помогает быстро найти причину поломки интернета после кривой установки/удаления VPN).
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct NetworkAdapterDump {
     pub collected_at: String,
@@ -44,6 +49,7 @@ pub struct NetworkAdapterDump {
     pub full_text: String,
 }
 
+// Структуры Win32 iphlpapi.dll для мгновенного чтения таблицы сокетов без сторонних драйверов
 #[repr(C)]
 struct MibTcpRowOwnerPid {
     dw_state: u32,
@@ -109,6 +115,7 @@ fn classify_ip(ip: Ipv4Addr) -> &'static str {
     }
 }
 
+/// Читает все активные TCP/UDP соединения системы напрямую через iphlpapi.dll (за 1-2 мс)
 pub fn snapshot_sockets() -> Vec<SocketRow> {
     let mut sys = System::new();
     sys.refresh_processes(ProcessesToUpdate::All, true);
@@ -122,6 +129,7 @@ pub fn snapshot_sockets() -> Vec<SocketRow> {
     const TCP_TABLE_OWNER_PID_ALL: u32 = 5;
     const UDP_TABLE_OWNER_PID: u32 = 1;
 
+    // 1. Чтение TCP-таблицы
     unsafe {
         let mut size: u32 = 0;
         GetExtendedTcpTable(std::ptr::null_mut(), &mut size, 1, AF_INET, TCP_TABLE_OWNER_PID_ALL, 0);
@@ -153,6 +161,7 @@ pub fn snapshot_sockets() -> Vec<SocketRow> {
             }
         }
 
+        // 2. Чтение UDP-таблицы
         let mut usize_buf: u32 = 0;
         GetExtendedUdpTable(std::ptr::null_mut(), &mut usize_buf, 1, AF_INET, UDP_TABLE_OWNER_PID, 0);
         if usize_buf > 0 {
@@ -185,6 +194,7 @@ pub fn snapshot_sockets() -> Vec<SocketRow> {
     rows
 }
 
+/// Вычисляет события `[НОВОЕ]` и `[ЗАКРЫТО]` между двумя снимками сокетов
 pub fn diff_socket_events(prev: &HashSet<String>, current: &[SocketRow]) -> (HashSet<String>, Vec<NetEvent>) {
     let mut next_set = HashSet::new();
     let mut events = Vec::new();
@@ -217,6 +227,7 @@ pub fn diff_socket_events(prev: &HashSet<String>, current: &[SocketRow]) -> (Has
     (next_set, events)
 }
 
+/// Сбрасывает локальный DNS-кэш Windows (`ipconfig /flushdns`)
 pub fn flush_dns_cache() -> String {
     match Command::new("ipconfig")
         .arg("/flushdns")
@@ -229,6 +240,7 @@ pub fn flush_dns_cache() -> String {
     }
 }
 
+/// Выполняет диагностику пинга и джиттера: шлюз роутера vs внешний узел (77.88.8.8)
 pub fn run_ping_diagnostics() -> PingDiagnostics {
     let gw_ip = run_powershell(
         "(Get-NetRoute -DestinationPrefix '0.0.0.0/0' -ErrorAction SilentlyContinue | Sort-Object RouteMetric | Select-Object -First 1 -ExpandProperty NextHop)"
@@ -291,6 +303,7 @@ fn measure_ping(host: &str) -> (Option<f64>, Option<f64>, u32) {
     (Some((avg * 10.0).round() / 10.0), jitter, loss)
 }
 
+/// Анализирует ключевые признаки «сломанной сети после VPN» (прокси, NRPT, несколько шлюзов, VPN-адаптеры).
 pub fn analyze_vpn_dump_warnings(
     proxy_enabled: bool,
     proxy_server: &str,
@@ -339,9 +352,12 @@ pub fn analyze_vpn_dump_warnings(
     warnings
 }
 
+/// Собирает полный дамп всех сетевых адаптеров, IP/DNS, NRPT, системного прокси, маршрутов и MTU.
+/// Полностью read-only операция (ничего не меняет в системе).
 pub fn collect_network_adapter_dump() -> NetworkAdapterDump {
     let collected_at = chrono::Local::now().format("%Y-%m-%d %H:%M:%S").to_string();
 
+    // 1. Быстрые флаги диагностики проблем после VPN (одним компактным вызовом PowerShell)
     let diag_script = r#"
 $ie = Get-ItemProperty -Path 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Internet Settings' -ErrorAction SilentlyContinue
 $pe = if ($ie.ProxyEnable -eq 1) { '1' } else { '0' }
@@ -400,6 +416,7 @@ Write-Output "VPNS=$vpns"
         &vpn_adapters,
     );
 
+    // 2. Полный текстовый дамп всех сетевых подсистем Windows
     let dump_script = r#"
 $ErrorActionPreference = 'SilentlyContinue'
 $w = 180
@@ -451,6 +468,7 @@ Write-Output "`n=== 7. ГЛОБАЛЬНЫЕ ПАРАМЕТРЫ TCP/IP (netsh int
     }
 }
 
+/// Извлекает чистый IP-адрес из строки вида `1.2.3.4:443` или `[2606:4700::1]:443`.
 pub fn extract_remote_ip(remote_addr: &str) -> &str {
     let trimmed = remote_addr.trim();
     if let Some(rest) = trimmed.strip_prefix('[') {
@@ -472,6 +490,7 @@ fn csv_escape(s: &str) -> String {
     }
 }
 
+/// Формирует CSV-таблицу (разделитель `;` для удобного открытия в Excel) из выбранных/отфильтрованных сокетов.
 pub fn format_sockets_table_csv(rows: &[SocketRow]) -> String {
     let mut out = String::from("Процесс;PID;Протокол;IP;Удалённый адрес;Локальный адрес;Состояние;Область\n");
     for r in rows {
@@ -491,6 +510,7 @@ pub fn format_sockets_table_csv(rows: &[SocketRow]) -> String {
     out
 }
 
+/// Формирует читаемую текстовую таблицу сокетов + сводку уникальных IP-адресов по каждому процессу.
 pub fn format_sockets_table_txt(rows: &[SocketRow]) -> String {
     use std::collections::{BTreeMap, BTreeSet};
 
@@ -615,4 +635,3 @@ mod tests {
         assert!(!txt.contains("discord.exe: *"));
     }
 }
-

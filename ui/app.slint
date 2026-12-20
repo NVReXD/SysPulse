@@ -1,0 +1,2324 @@
+import { ListView, ScrollView, LineEdit, CheckBox, TextEdit, Slider } from "std-widgets.slint";
+import { Theme } from "theme.slint";
+import { NavBtn, PillBtn, MiniBtn, ToggleSwitch, CtxMenuItem, Card, PillBadge, BentoCell, GradBar, SparkChart, AccentDot } from "components.slint";
+
+export struct ProcRow {
+    pid: int,
+    ppid: int,
+    name: string,
+    cpu: string,
+    ram: string,
+    tag: string,
+    is-sys: bool,
+    path: string,
+    cmd: string,
+    icon: image,
+}
+
+export struct SocketRowUi {
+    proto: string,
+    proc-name: string,
+    local-addr: string,
+    remote-addr: string,
+    remote-ip: string,
+    state: string,
+    scope: string,
+    icon: image,
+}
+
+export struct ProcChipUi {
+    name: string,
+    count: int,
+    selected: bool,
+    icon: image,
+}
+
+export struct NetEventUi {
+    text: string,
+    is-new: bool,
+}
+
+export struct ShieldRow {
+    title: string,
+    status: string,
+    is-ok: bool,
+    settings-uri: string,
+    guide: string,
+}
+
+export struct StartupRow {
+    scope: string,
+    name: string,
+    exe-name: string,
+    exe-path: string,
+    args: string,
+    suspicious: bool,
+}
+
+export struct CleanPresetUi {
+    id: string,
+    label: string,
+    size-info: string,
+    selected: bool,
+}
+
+export struct CrashRowUi {
+    title: string,
+    path: string,
+}
+
+export struct WinEventRowUi {
+    level: string,
+    time: string,
+    provider: string,
+    event-id: int,
+    msg: string,
+    hint: string,
+}
+
+export struct KeyValRow {
+    k: string,
+    v: string,
+    accent: bool,
+}
+
+export struct CoreRowUi {
+    label: string,
+    freq: string,
+    pct-text: string,
+    frac: float,
+}
+
+export struct SensorRowUi {
+    category: string,
+    name: string,
+    value: string,
+    source: string,
+}
+
+export component MainWindow inherits Window {
+    title: "SysPulse";
+    no-frame: true;
+    default-font-family: "Segoe UI";
+    default-font-size: 13px;
+    preferred-width: 1280px;
+    preferred-height: 800px;
+    min-width: 980px;
+    min-height: 620px;
+    background: Theme.bg;
+
+    // 0=Diag, 1=Procs, 2=Cleaner, 3=Recovery, 4=Logs, 5=Security, 6=Network, 7=Telemetry (Beta), 8=PrivateHW, 9=Demo
+    in-out property <bool> is-admin: false;
+    in-out property <int> active-tab: 0;
+    in-out property <float> tab-opacity: 1.0;
+    in-out property <bool> more-expanded: false;
+    in-out property <int> theme-id <=> Theme.theme-id;
+    in-out property <int> accent-id <=> Theme.accent-id;
+    in-out property <bool> animations-enabled <=> Theme.animations-enabled;
+    in-out property <bool> liquid-glass <=> Theme.liquid-glass;
+    in-out property <float> glass-strength <=> Theme.glass-strength;
+    in-out property <bool> custom-titlebar: false;
+    in-out property <bool> win-maximized: false;
+    in-out property <bool> lang-en: false;
+    in-out property <bool> ctx-menu-installed: false;
+    in-out property <string> data-dir-path: "";
+    in-out property <string> debug-log-path: "";
+    in-out property <string> toast-msg: "";
+
+    // Графика из Rust (логотип, кольца, изометрический чип)
+    in-out property <image> logo-img;
+    in-out property <image> health-ring-img;
+    in-out property <image> chip-img;
+    in-out property <image> gaming-ring-img;
+    in-out property <image> smart-ring-img;
+
+    // Здоровье и Диагностика
+    in-out property <int> health-score: 100;
+    in-out property <int> health-issues-count: 0;
+    in-out property <string> health-tooltip: "Критических проблем не обнаружено.";
+    in-out property <string> gaming-tooltip: "Оценка игровой готовности...";
+    in-out property <length> chart-body-height: 82px; // S=64px, M=88px, L=126px
+    in-out property <string> os-version: "Загрузка...";
+    in-out property <string> cpu-name: "Загрузка...";
+    in-out property <string> microcode-msg: "Проверка...";
+    in-out property <string> motherboard: "Загрузка...";
+    in-out property <string> gpu-name: "Загрузка...";
+    in-out property <string> ram-text: "0 / 0 ГБ";
+    in-out property <float> ram-frac: 0.0;
+    in-out property <string> disk-text: "0 / 0 ГБ";
+    in-out property <float> disk-frac: 0.0;
+    in-out property <string> chip-caption: "—";
+
+    // 6 графиков Live Hardware & Thermal Monitor (60s)
+    in-out property <string> live-cpu: "0.0%";
+    in-out property <string> live-ram: "0.0%";
+    in-out property <string> live-gpu-load: "н/д";
+    in-out property <string> live-gpu-temp: "н/д";
+    in-out property <string> live-cpu-temp: "н/д";
+    in-out property <string> live-cpu-power: "н/д";
+    in-out property <string> live-vram: "н/д";
+    in-out property <string> live-net: "0 КБ/с";
+    in-out property <image> cpu-chart;
+    in-out property <image> ram-chart;
+    in-out property <image> gpu-load-chart;
+    in-out property <image> gpu-temp-chart;
+    in-out property <image> cpu-temp-chart;
+    in-out property <image> cpu-power-chart;
+    in-out property <image> vram-chart;
+    in-out property <image> net-chart;
+
+    // System Readiness Hub + нижние карточки
+    in-out property <int> gaming-score: 70;
+    in-out property <string> smart-badge: "OK";
+    in-out property <string> insight-summary: "";
+    in-out property <string> smart-summary: "—";
+    in-out property <string> boot-summary: "—";
+    in-out property <string> gaming-summary: "—";
+    in-out property <string> power-summary: "—";
+    in-out property <string> trim-summary: "—";
+    in-out property <string> timer-summary: "—";
+    in-out property <string> bench-cpu: "";
+    in-out property <string> bench-ram: "";
+    in-out property <string> bench-ssd: "";
+    in-out property <string> bench-jitter: "";
+    in-out property <bool> stress-running: false;
+    in-out property <string> stress-cpu-res: "";
+    in-out property <string> stress-ram-res: "";
+    in-out property <string> stress-ssd-res: "";
+    in-out property <string> snap-diff-text: "";
+
+    // Плавающие модалки: Settings, AI Report, PC Specs
+    in-out property <bool> settings-modal-open: false;
+    in-out property <bool> specs-modal-open: false;
+    in-out property <string> specs-text: "";
+    in-out property <bool> ai-modal-open: false;
+    in-out property <int> ai-format: 0;
+    in-out property <bool> ai-anonymize: true;
+    in-out property <string> ai-report-text: "";
+
+    // Процессы
+    in-out property <string> proc-filter: "";
+    in-out property <bool> proc-hide-sys: false;
+    in-out property <bool> proc-auto-refresh: true;
+    in-out property <int> proc-refresh-ms: 1000; // 500 = 0.5s, 1000 = 1s, 2000 = 2s
+    in-out property <int> proc-sort-col: 0; // 0=Cpu, 1=Ram, 2=Name, 3=Type
+    in-out property <bool> proc-sort-asc: false;
+    in-out property <int> proc-total: 0;
+    in-out property <[ProcRow]> proc-rows: [];
+
+    in-out property <bool> proc-ctx-open: false;
+    in-out property <bool> proc-prio-sub-open: false;
+    in-out property <length> proc-ctx-x: 260px;
+    in-out property <length> proc-ctx-y: 200px;
+    in-out property <int> proc-ctx-pid: 0;
+    in-out property <int> proc-ctx-ppid: 0;
+    in-out property <string> proc-ctx-name: "";
+    in-out property <string> proc-ctx-meta: "";
+    in-out property <string> proc-ctx-path: "";
+    in-out property <string> proc-ctx-cmd: "";
+
+    in-out property <bool> proc-props-open: false;
+    in-out property <int> proc-props-tab: 0;
+    in-out property <int> proc-props-pid: 0;
+    in-out property <string> proc-props-title: "";
+    in-out property <string> proc-props-general: "";
+    in-out property <string> proc-props-heuristics: "";
+    in-out property <[string]> proc-props-modules: [];
+    in-out property <[string]> proc-props-threads: [];
+    in-out property <[string]> proc-props-services: [];
+    in-out property <[string]> proc-props-sockets: [];
+
+    // Очистка
+    in-out property <[CleanPresetUi]> clean-presets: [];
+    in-out property <string> clean-min-age: "0";
+    in-out property <string> clean-status: "";
+    in-out property <[string]> heavy-files: [];
+    in-out property <string> locker-status: "Совет: нажмите «Выбрать файл», чтобы узнать, какой процесс его блокирует.";
+
+    // Восстановление
+    in-out property <string> recovery-log: "Нажмите любую операцию выше для запуска.";
+
+    // Логи и краши
+    in-out property <[CrashRowUi]> crash-rows: [];
+    in-out property <[WinEventRowUi]> win-event-rows: [];
+    in-out property <string> log-inspect-text: "";
+
+    // Безопасность
+    in-out property <int> sec-subtab: 0; // 0=Shield, 1=Startup, 2=Hosts&RDP, 3=Threats
+    in-out property <string> sec-last-update: "—";
+    in-out property <[ShieldRow]> shield-rows: [];
+    in-out property <[StartupRow]> startup-rows: [];
+    in-out property <string> sec-rdp-status: "—";
+    in-out property <string> sec-hosts-text: "";
+    in-out property <string> sec-masq-status: "";
+    in-out property <string> sec-miner-status: "";
+    in-out property <string> sec-vt-key: "";
+    in-out property <string> sec-file-report: "";
+    in-out property <string> sec-script-input: "";
+    in-out property <string> sec-script-report: "";
+
+    // Сеть (4 подвкладки как в Helium)
+    in-out property <int> net-subtab: 0; // 0=Active Sockets, 1=Event Log, 2=Ping/DNS, 3=Adapter Dump
+    in-out property <string> net-filter: "";
+    in-out property <bool> net-hide-loopback: true;
+    in-out property <bool> net-auto-refresh: true;
+    in-out property <int> net-sort-col: 0;
+    in-out property <bool> net-sort-asc: true;
+    in-out property <int> net-rows-count: 0;
+    in-out property <[[ProcChipUi]]> net-chip-rows: [];
+    in-out property <[SocketRowUi]> socket-rows: [];
+    in-out property <[NetEventUi]> net-events: [];
+    in-out property <string> net-ping-output: "";
+    in-out property <string> net-vpn-output: "";
+
+    // Приватное железо (сгруппированные карточки 1-в-1)
+    in-out property <bool> priv-mask: false;
+    in-out property <string> priv-captured: "—";
+    in-out property <[KeyValRow]> priv-sys-rows: [];
+    in-out property <[KeyValRow]> priv-ram-rows: [];
+    in-out property <[KeyValRow]> priv-disk-rows: [];
+    in-out property <[KeyValRow]> priv-mon-rows: [];
+    in-out property <[KeyValRow]> priv-nic-rows: [];
+
+    // Телеметрия (PawnIO / LHM / Античит / Поядерный CPU / CSV-логгер)
+    in-out property <bool> tel-pawnio-ok: false;
+    in-out property <bool> tel-lhm-ok: false;
+    in-out property <bool> pawnio-modal-open: false;
+    in-out property <bool> lhm-modal-open: false;
+    in-out property <string> tel-pawnio-status: "Проверка драйвера PawnIO...";
+    in-out property <bool> tel-anticheat-active: false;
+    in-out property <string> tel-anticheat-text: "Безопасно: ядерные античиты не обнаружены";
+    in-out property <bool> tel-logging: false;
+    in-out property <string> tel-log-status: "Запись не активна";
+    in-out property <[CoreRowUi]> tel-cores: [];
+    in-out property <[SensorRowUi]> tel-sensors: [];
+
+    // Демо-стенд
+    in-out property <string> demo-status: "Учебный демо-стенд создаёт безопасные синтетические артефакты для демонстрации на защите.";
+
+    // Коллбэки в Rust
+    callback refresh-all();
+    callback open-ai-modal();
+    callback regenerate-ai-report();
+    callback copy-ai-clipboard();
+    callback save-ai-file();
+    callback export-html();
+    callback open-specs-modal();
+    callback run-as-admin();
+    callback save-json-snapshot();
+    callback diff-last-snapshot();
+    callback run-bench-cpu();
+    callback run-bench-ram();
+    callback run-bench-ssd();
+    callback run-bench-jitter();
+    callback run-stress-cpu();
+    callback run-stress-ram();
+    callback run-stress-ssd();
+    callback stop-stress();
+
+    callback refresh-telemetry();
+    callback toggle-tel-logging();
+    callback open-tel-folder();
+    callback download-pawnio();
+    callback open-pawnio-github();
+    callback download-lhm();
+    callback open-lhm-github();
+
+    callback refresh-procs();
+    callback filter-procs(string);
+    callback sort-procs(int);
+    callback toggle-proc-hide-sys();
+    callback kill-proc(int, bool);
+    callback suspend-proc(int, bool);
+    callback priority-proc(int, int);
+    callback ecoqos-proc(int, bool);
+    callback open-proc-folder(string);
+    callback scan-proc-vt(string);
+    callback view-proc-sockets(string);
+    callback copy-text(string);
+    callback open-proc-props(int);
+
+    callback toggle-clean-preset(string);
+    callback run-dry-clean();
+    callback run-real-clean();
+    callback scan-heavy-files();
+    callback pick-locked-file();
+
+    callback run-recovery(int);
+
+    callback refresh-crashes();
+    callback inspect-crash(string);
+    callback reveal-path(string);
+    callback open-log-file();
+    callback open-debug-log();
+    callback refresh-win-events();
+
+    callback open-shell(string);
+    callback check-startup-vt(string);
+    callback save-vt-key(string);
+    callback pick-file-check();
+    callback run-defender-scan();
+    callback run-kvrt();
+    callback run-minersearch();
+    callback analyze-script-text(string);
+    callback analyze-script-file();
+
+    callback refresh-sockets();
+    callback filter-sockets(string);
+    callback sort-sockets(int);
+    callback toggle-net-loopback();
+    callback toggle-net-chip(string);
+    callback copy-sockets-table();
+    callback export-sockets(bool);
+    callback check-ip-vt(string);
+    callback run-net-ping();
+    callback run-flush-dns();
+    callback run-net-vpn-dump();
+
+    callback refresh-priv-hw();
+    callback toggle-priv-mask();
+    callback copy-priv-hw();
+
+    callback activate-demo();
+    callback cleanup-demo();
+
+    callback select-tab(int);
+    callback apply-theme(int);
+    callback apply-accent(int);
+    callback toggle-liquid-glass();
+    callback set-glass-strength(float);
+    callback toggle-custom-titlebar();
+    callback win-drag();
+    callback win-minimize();
+    callback win-maximize();
+    callback win-close();
+    callback toggle-animations();
+    callback toggle-lang();
+    callback toggle-ctx-menu();
+    callback open-data-folder();
+    callback open-github();
+
+    VerticalLayout {
+        // ===== НАТИВНАЯ ИНТЕГРИРОВАННАЯ ШАПКА ОКНА (без белой рамки Windows!) =====
+        Rectangle {
+            height: 32px;
+            background: Theme.sidebar;
+            border-width: 0px;
+
+            HorizontalLayout {
+                padding-left: 10px;
+                padding-right: 4px;
+                spacing: 8px;
+
+                Rectangle {
+                    horizontal-stretch: 1;
+                    background: transparent;
+                    HorizontalLayout {
+                        spacing: 7px;
+                        alignment: start;
+                        Image { width: 16px; height: 16px; y: 8px; source: root.logo-img; }
+                        Text { text: "SysPulse"; color: Theme.text; font-size: 12px; font-weight: 600; vertical-alignment: center; }
+                    }
+                    TouchArea {
+                        pointer-event(ev) => {
+                            if (ev.kind == PointerEventKind.down && ev.button == PointerEventButton.left) {
+                                root.win-drag();
+                            }
+                        }
+                        double-clicked => { root.win-maximize(); }
+                    }
+                }
+
+                // Кнопки управления окном (нативные векторные иконки Windows 11!)
+                Rectangle {
+                    width: 42px; height: 30px; y: 1px; border-radius: 5px;
+                    background: min-ta.has-hover ? Theme.surface-hi : transparent;
+                    Rectangle { x: 16px; y: 15px; width: 10px; height: 1px; background: Theme.text; }
+                    min-ta := TouchArea { mouse-cursor: pointer; clicked => { root.win-minimize(); } }
+                }
+                Rectangle {
+                    width: 42px; height: 30px; y: 1px; border-radius: 5px;
+                    background: max-ta.has-hover ? Theme.surface-hi : transparent;
+                    // Обычный квадрат (Maximize) vs двойной квадрат (Restore при полном экране)
+                    if !root.win-maximized : Rectangle {
+                        x: 16px; y: 10px; width: 10px; height: 10px;
+                        border-width: 1px; border-color: Theme.text; border-radius: 1px; background: transparent;
+                    }
+                    if root.win-maximized : Rectangle {
+                        x: 15px; y: 9px; width: 12px; height: 12px; background: transparent;
+                        Rectangle { x: 3px; y: 0px; width: 8px; height: 8px; border-width: 1px; border-color: Theme.text; border-radius: 1px; background: transparent; }
+                        Rectangle { x: 0px; y: 3px; width: 8px; height: 8px; border-width: 1px; border-color: Theme.text; border-radius: 1px; background: Theme.sidebar; }
+                    }
+                    max-ta := TouchArea { mouse-cursor: pointer; clicked => { root.win-maximize(); } }
+                }
+                Rectangle {
+                    width: 42px; height: 30px; y: 1px; border-radius: 5px;
+                    background: cls-ta.has-hover ? #c42b1c : transparent;
+                    Path {
+                        x: 16px; y: 10px; width: 10px; height: 10px;
+                        stroke: cls-ta.has-hover ? #ffffff : Theme.text;
+                        stroke-width: 1.2px;
+                        MoveTo { x: 0; y: 0; }
+                        LineTo { x: 10; y: 10; }
+                        MoveTo { x: 10; y: 0; }
+                        LineTo { x: 0; y: 10; }
+                    }
+                    cls-ta := TouchArea { mouse-cursor: pointer; clicked => { root.win-close(); } }
+                }
+            }
+            Rectangle { y: 31px; width: parent.width; height: 1px; background: Theme.border; }
+        }
+
+        HorizontalLayout {
+        vertical-stretch: 1;
+        // ===== САЙДБАР (1-в-1 Helium) =====
+        Rectangle {
+            width: 226px;
+            background: Theme.sidebar;
+            border-width: 1px;
+            border-color: Theme.border;
+
+            VerticalLayout {
+                padding: 13px;
+                spacing: 8px;
+
+                // Логотип с пульсом
+                HorizontalLayout {
+                    spacing: 9px;
+                    alignment: start;
+                    Image {
+                        width: 36px;
+                        height: 36px;
+                        source: root.logo-img;
+                    }
+                    VerticalLayout {
+                        alignment: center;
+                        spacing: 1px;
+                        HorizontalLayout {
+                            spacing: 6px;
+                            alignment: start;
+                            Text { text: "SysPulse"; color: Theme.text; font-size: 17px; font-weight: 800; vertical-alignment: center; }
+                            PillBadge { label: "v2.0"; tone: Theme.accent; }
+                        }
+                        Text { text: "Windows System Suite"; color: Theme.text-dim; font-size: 12px; }
+                    }
+                }
+
+                // Карточка Здоровья с градиентным кольцом + hover-подсказка причин!
+                health-card := Card {
+                    height: 128px;
+                    health-ta := TouchArea {}
+                    VerticalLayout {
+                        padding: 10px;
+                        spacing: 6px;
+                        alignment: center;
+
+                        Rectangle {
+                            width: 82px;
+                            height: 82px;
+                            x: (parent.width - self.width) / 2;
+                            Image { width: 100%; height: 100%; source: root.health-ring-img; }
+                            VerticalLayout {
+                                alignment: center;
+                                spacing: 0px;
+                                Text { text: root.health-score + "%"; color: Theme.text; font-size: 17px; font-weight: 800; horizontal-alignment: center; }
+                                Text { text: "PC Health"; color: Theme.text-dim; font-size: 11px; horizontal-alignment: center; }
+                            }
+                        }
+
+                        HorizontalLayout {
+                            spacing: 6px;
+                            alignment: start;
+                            Text { text: "o"; color: root.health-issues-count == 0 ? Theme.success : Theme.warning; font-size: 11px; font-weight: 800; vertical-alignment: center; }
+                            Text { text: "Issues: " + root.health-issues-count + " (наведи)"; color: Theme.text-dim; font-size: 11.5px; vertical-alignment: center; }
+                        }
+                    }
+                }
+
+                // Прокручиваемые разделы со скользящим индикатором активной вкладки!
+                ScrollView {
+                    vertical-stretch: 1;
+                    VerticalLayout {
+                        spacing: 4px;
+                        padding-right: 4px;
+                        alignment: start;
+
+                        Text { text: root.lang-en ? "SECTIONS" : "РАЗДЕЛЫ"; color: Theme.text-dim; font-size: 11px; font-weight: 700; }
+
+                        Rectangle {
+                            height: 256px; // 7 * 34px + 6 * 3px = 256px
+
+                            // Плавно скользящий индикатор выделения (1-в-1 как в Helium!)
+                            if root.active-tab >= 0 && root.active-tab <= 6 : Rectangle {
+                                x: 0px;
+                                y: root.active-tab * 37px;
+                                width: parent.width;
+                                height: 34px;
+                                border-radius: 9px;
+                                background: Theme.accent-soft;
+                                border-width: 1px;
+                                border-color: Theme.accent;
+                                animate y { duration: Theme.animations-enabled ? 220ms : 0ms; easing: cubic-bezier(0.22, 1, 0.36, 1); }
+
+                                Rectangle {
+                                    x: 11px;
+                                    y: 9px;
+                                    width: 3px;
+                                    height: 16px;
+                                    border-radius: 2px;
+                                    background: Theme.accent;
+                                }
+                            }
+
+                            VerticalLayout {
+                                spacing: 3px;
+                                alignment: start;
+                                NavBtn { use-slider: true; label: root.lang-en ? "Diagnostics" : "Диагностика"; active: root.active-tab == 0; clicked => { root.select-tab(0); } }
+                                NavBtn { use-slider: true; label: root.lang-en ? "Processes" : "Процессы"; active: root.active-tab == 1; clicked => { root.select-tab(1); } }
+                                NavBtn { use-slider: true; label: root.lang-en ? "Cleaner" : "Очистка"; active: root.active-tab == 2; clicked => { root.select-tab(2); } }
+                                NavBtn { use-slider: true; label: root.lang-en ? "Recovery" : "Восстановление"; active: root.active-tab == 3; clicked => { root.select-tab(3); } }
+                                NavBtn { use-slider: true; label: root.lang-en ? "Logs & Crashes" : "Логи и краши"; active: root.active-tab == 4; clicked => { root.select-tab(4); } }
+                                NavBtn { use-slider: true; label: root.lang-en ? "Security" : "Безопасность"; active: root.active-tab == 5; clicked => { root.select-tab(5); } }
+                                NavBtn { use-slider: true; label: root.lang-en ? "Network" : "Сеть"; active: root.active-tab == 6; clicked => { root.select-tab(6); } }
+                            }
+                        }
+
+                        Rectangle { height: 4px; }
+                        Rectangle {
+                            height: 31px;
+                            border-radius: 8px;
+                            background: (root.active-tab == 7 || root.active-tab == 8 || root.active-tab == 9) ? Theme.accent-soft : (mta.has-hover ? Theme.surface-hi : transparent);
+                            HorizontalLayout {
+                                padding-left: 11px;
+                                alignment: start;
+                                Text {
+                                    text: (root.more-expanded ? "v " : "> ") + (root.lang-en ? "MORE" : "ПРОЧЕЕ");
+                                    color: (root.active-tab == 7 || root.active-tab == 8 || root.active-tab == 9) ? Theme.text : Theme.text-dim;
+                                    font-size: 12px;
+                                    font-weight: 700;
+                                    vertical-alignment: center;
+                                }
+                            }
+                            mta := TouchArea { mouse-cursor: pointer; clicked => { root.more-expanded = !root.more-expanded; } }
+                        }
+                        if root.more-expanded : VerticalLayout {
+                            spacing: 2px;
+                            alignment: start;
+                            NavBtn { sub: true; label: root.lang-en ? "Hardware (Private)" : "Железо (Private)"; active: root.active-tab == 8; clicked => { root.select-tab(8); } }
+                            NavBtn { sub: true; label: root.lang-en ? "Telemetry (Beta)" : "Телеметрия (Beta)"; active: root.active-tab == 7; clicked => { root.select-tab(7); } }
+                            NavBtn { sub: true; label: root.lang-en ? "Demo Stand" : "Демо-стенд"; active: root.active-tab == 9; clicked => { root.select-tab(9); } }
+                        }
+                    }
+                }
+
+                Rectangle { height: 1px; background: Theme.border; }
+                // Настройки открываются ПЛАВАЮЩИМ ОКНОМ (как в Helium!)
+                NavBtn { label: root.lang-en ? "Settings" : "Настройки"; active: root.settings-modal-open; clicked => { root.settings-modal-open = !root.settings-modal-open; } }
+                NavBtn { label: "GitHub ->"; clicked => { root.open-github(); } }
+            }
+        }
+
+        // ===== ОСНОВНАЯ ОБЛАСТЬ =====
+        VerticalLayout {
+            horizontal-stretch: 1;
+            padding: 16px;
+            spacing: 10px;
+
+            // Единая шапка 1-в-1 с Helium
+            HorizontalLayout {
+                spacing: 8px;
+                VerticalLayout {
+                    spacing: 2px;
+                    alignment: start;
+                    Text {
+                        text: root.active-tab == 0 ? (root.lang-en ? "Diagnostics" : "Диагностика")
+                            : root.active-tab == 1 ? (root.lang-en ? "Processes" : "Процессы")
+                            : root.active-tab == 2 ? (root.lang-en ? "Cleaner" : "Очистка")
+                            : root.active-tab == 3 ? (root.lang-en ? "Recovery" : "Восстановление")
+                            : root.active-tab == 4 ? (root.lang-en ? "Logs & Crashes" : "Логи и краши")
+                            : root.active-tab == 5 ? (root.lang-en ? "Security" : "Безопасность")
+                            : root.active-tab == 6 ? (root.lang-en ? "Network" : "Сеть")
+                            : root.active-tab == 7 ? (root.lang-en ? "Telemetry (PawnIO)" : "Телеметрия (PawnIO)")
+                            : root.active-tab == 8 ? (root.lang-en ? "Hardware (Private)" : "Железо (Private)")
+                            : (root.lang-en ? "Demo Stand" : "Демо-стенд");
+                        color: Theme.text;
+                        font-size: 22px;
+                        font-weight: 700;
+                    }
+                    Text {
+                        text: root.active-tab == 0 ? "Hardware, microcode, S.M.A.R.T., gaming readiness and benchmarks"
+                            : root.active-tab == 1 ? "Task manager (CPU / RAM), suspend, priority and VirusTotal"
+                            : root.active-tab == 2 ? "System & app cache, heavy and locked files"
+                            : root.active-tab == 3 ? "Restore points, SFC, DISM and CHKDSK"
+                            : root.active-tab == 4 ? "Log parser, BSOD minidumps, WER reports and Event Viewer"
+                            : root.active-tab == 5 ? "OS protection, startup, hosts, threats and offline script heuristics"
+                            : root.active-tab == 6 ? "Live process connections, event log, ping, jitter and VPN dump"
+                            : root.active-tab == 7 ? "Per-core CPU, PawnIO / LHM sensors, anti-cheat safety guard & game CSV logger"
+                            : root.active-tab == 8 ? "Deep local-only hardware inventory with serial numbers (never exported)"
+                            : "Synthetic safe test artifacts for project presentation";
+                        color: Theme.text-dim;
+                        font-size: 11.5px;
+                    }
+                }
+                Rectangle { horizontal-stretch: 1; }
+                HorizontalLayout {
+                    spacing: 6px;
+                    alignment: end;
+                    if !root.is-admin : PillBtn { label: "Run as Admin"; clicked => { root.run-as-admin(); } }
+                    PillBtn { label: "Refresh All"; clicked => { root.refresh-all(); } }
+                    PillBtn { label: "PC Specs"; clicked => { root.open-specs-modal(); } }
+                    PillBtn { label: "HTML Passport"; clicked => { root.export-html(); } }
+                    PillBtn { label: "AI Report"; primary: true; clicked => { root.open-ai-modal(); } }
+                }
+            }
+
+            if root.toast-msg != "" : Rectangle {
+                height: 28px;
+                border-radius: 8px;
+                background: Theme.accent-soft;
+                border-width: 1px;
+                border-color: Theme.accent;
+                HorizontalLayout {
+                    padding-left: 10px;
+                    padding-right: 8px;
+                    spacing: 8px;
+                    Text { horizontal-stretch: 1; text: root.toast-msg; color: Theme.text; font-size: 12px; font-weight: 600; vertical-alignment: center; overflow: elide; }
+                    MiniBtn { label: "X"; clicked => { root.toast-msg = ""; } }
+                }
+            }
+
+            // ===== ВКЛАДКА 0: ДИАГНОСТИКА (1-в-1 Helium!) =====
+            if root.active-tab == 0 : ScrollView {
+                vertical-stretch: 1;
+                opacity: root.tab-opacity;
+                animate opacity { duration: Theme.animations-enabled ? 240ms : 0ms; easing: ease-out; }
+                VerticalLayout {
+                    spacing: 10px;
+                    padding-right: 10px;
+                    alignment: start;
+
+                    HorizontalLayout {
+                        spacing: 6px;
+                        alignment: start;
+                        PillBadge { label: "LIVE TELEMETRY"; tone: Theme.success; }
+                        PillBadge { label: "RUST NATIVE"; tone: Theme.accent; }
+                        PillBadge { label: "v2.0.0"; tone: Theme.text-dim; }
+                    }
+
+                    HorizontalLayout {
+                        spacing: 7px;
+                        alignment: start;
+                        PillBtn { label: "Refresh Diagnostics"; clicked => { root.refresh-all(); } }
+                        PillBtn { label: "Save Snapshot (JSON)"; clicked => { root.save-json-snapshot(); } }
+                        PillBtn { label: "Compare 2 Snapshots"; clicked => { root.diff-last-snapshot(); } }
+                        PillBtn { label: "Commission Demo Stand"; clicked => { root.select-tab(9); root.more-expanded = true; } }
+                    }
+                    if root.snap-diff-text != "" : Card {
+                        VerticalLayout {
+                            padding: 10px;
+                            alignment: start;
+                            Text { text: root.snap-diff-text; color: Theme.cyan; font-size: 12px; wrap: word-wrap; }
+                        }
+                    }
+
+                    // Hardware Architecture & Microcode + Изометрический чип справа
+                    Card {
+                        HorizontalLayout {
+                            padding: 14px;
+                            spacing: 14px;
+
+                            VerticalLayout {
+                                horizontal-stretch: 1;
+                                spacing: 8px;
+                                alignment: start;
+                                Text { text: "Hardware Architecture & Microcode"; color: Theme.text; font-size: 15px; font-weight: 700; }
+                                HorizontalLayout {
+                                    spacing: 8px;
+                                    BentoCell { horizontal-stretch: 1; title: "OS"; value: root.os-version; title-color: Theme.accent; }
+                                    BentoCell { horizontal-stretch: 1; title: "CPU"; value: root.cpu-name; title-color: Theme.cyan; }
+                                    BentoCell { horizontal-stretch: 1; title: "Microcode"; value: root.microcode-msg; title-color: Theme.success; }
+                                }
+                                HorizontalLayout {
+                                    spacing: 8px;
+                                    BentoCell { horizontal-stretch: 1; title: "Motherboard"; value: root.motherboard; title-color: Theme.accent; }
+                                    BentoCell { horizontal-stretch: 1; title: "GPU"; value: root.gpu-name; title-color: Theme.success; }
+                                }
+                                HorizontalLayout {
+                                    spacing: 8px;
+                                    Rectangle {
+                                        horizontal-stretch: 1; border-radius: 9px; background: Theme.surface-hi; border-width: 1px; border-color: Theme.border;
+                                        VerticalLayout { padding: 10px; GradBar { title: "Memory (RAM)"; right-text: root.ram-text; frac: root.ram-frac; is-disk: false; } }
+                                    }
+                                    Rectangle {
+                                        horizontal-stretch: 1; border-radius: 9px; background: Theme.surface-hi; border-width: 1px; border-color: Theme.border;
+                                        VerticalLayout { padding: 10px; GradBar { title: "System Drive C:"; right-text: root.disk-text; frac: root.disk-frac; is-disk: true; } }
+                                    }
+                                }
+                            }
+
+                            // Правая панель: Изометрический чип + частота/CPU%
+                            VerticalLayout {
+                                width: 148px;
+                                alignment: center;
+                                spacing: 6px;
+                                Image { width: 132px; height: 132px; x: 8px; source: root.chip-img; }
+                                Text { text: root.chip-caption; color: Theme.text-dim; font-size: 11.5px; horizontal-alignment: center; }
+                            }
+                        }
+                    }
+
+                    // 2 колонки: слева 6 графиков (2x3), справа System Readiness Hub (2 мини-кольца + сводка)
+                    HorizontalLayout {
+                        spacing: 10px;
+
+                        Card {
+                            horizontal-stretch: 3;
+                            VerticalLayout {
+                                padding: 14px;
+                                spacing: 8px;
+                                alignment: start;
+                                HorizontalLayout {
+                                    spacing: 6px;
+                                    Text { text: "Live Hardware & Thermal Monitor (60s)"; color: Theme.text; font-size: 14.5px; font-weight: 700; vertical-alignment: center; }
+                                    Rectangle { horizontal-stretch: 1; }
+                                    Text { text: "Size:"; color: Theme.text-dim; font-size: 11.5px; vertical-alignment: center; }
+                                    MiniBtn { label: "S"; clicked => { root.chart-body-height = 64px; } }
+                                    MiniBtn { label: "M"; clicked => { root.chart-body-height = 92px; } }
+                                    MiniBtn { label: "L"; clicked => { root.chart-body-height = 132px; } }
+                                    PillBtn { label: "Live (1s)"; selected: true; }
+                                }
+                                HorizontalLayout {
+                                    spacing: 10px;
+                                    SparkChart { horizontal-stretch: 1; body-height: root.chart-body-height; title: "Total CPU Usage"; value-text: root.live-cpu; header-color: #362535; accent-color: #e8799a; y-max: "100"; y-mid: "50"; chart-img: root.cpu-chart; }
+                                    SparkChart { horizontal-stretch: 1; body-height: root.chart-body-height; title: "Physical Memory Load"; value-text: root.live-ram; header-color: #2f263e; accent-color: #c099ff; y-max: "100"; y-mid: "50"; chart-img: root.ram-chart; }
+                                }
+                                HorizontalLayout {
+                                    spacing: 10px;
+                                    SparkChart { horizontal-stretch: 1; body-height: root.chart-body-height; title: "GPU Core Load"; value-text: root.live-gpu-load; header-color: #223044; accent-color: #60a5fa; y-max: "100"; y-mid: "50"; chart-img: root.gpu-load-chart; }
+                                    SparkChart { horizontal-stretch: 1; body-height: root.chart-body-height; title: "GPU Temperature"; value-text: root.live-gpu-temp; header-color: #1f373f; accent-color: #38bdf8; y-max: "100°"; y-mid: "50°"; chart-img: root.gpu-temp-chart; }
+                                }
+                                HorizontalLayout {
+                                    spacing: 10px;
+                                    SparkChart { horizontal-stretch: 1; body-height: root.chart-body-height; title: "GPU Memory (VRAM)"; value-text: root.live-vram; header-color: #2c2842; accent-color: #a78bfa; y-max: "100"; y-mid: "50"; chart-img: root.vram-chart; }
+                                    SparkChart { horizontal-stretch: 1; body-height: root.chart-body-height; title: "Network Traffic (RX+TX)"; value-text: root.live-net; header-color: #243633; accent-color: #34d399; y-max: "2M"; y-mid: "1M"; chart-img: root.net-chart; }
+                                }
+                            }
+                        }
+
+                        Card {
+                            width: 262px;
+                            VerticalLayout {
+                                padding: 14px;
+                                spacing: 10px;
+                                alignment: start;
+                                Text { text: "System Readiness Hub"; color: Theme.text; font-size: 14.5px; font-weight: 700; }
+                                HorizontalLayout {
+                                    spacing: 8px;
+                                    Rectangle {
+                                        horizontal-stretch: 1; height: 96px; border-radius: 10px; background: Theme.surface-hi; border-width: 1px; border-color: gaming-ta.has-hover ? Theme.accent : Theme.border;
+                                        gaming-ta := TouchArea {}
+                                        VerticalLayout {
+                                            padding: 6px; spacing: 3px; alignment: center;
+                                            Text { text: "Gaming Ready"; color: Theme.text-dim; font-size: 11px; horizontal-alignment: center; }
+                                            Rectangle {
+                                                width: 58px; height: 58px; x: (parent.width - self.width) / 2;
+                                                Image { width: 100%; height: 100%; source: root.gaming-ring-img; }
+                                                Text { text: root.gaming-score + "%"; color: Theme.text; font-size: 13px; font-weight: 800; horizontal-alignment: center; vertical-alignment: center; }
+                                            }
+                                        }
+                                    }
+                                    Rectangle {
+                                        horizontal-stretch: 1; height: 96px; border-radius: 10px; background: Theme.surface-hi; border-width: 1px; border-color: smart-ta.has-hover ? Theme.success : Theme.border;
+                                        smart-ta := TouchArea {}
+                                        VerticalLayout {
+                                            padding: 6px; spacing: 3px; alignment: center;
+                                            Text { text: "S.M.A.R.T."; color: Theme.text-dim; font-size: 11px; horizontal-alignment: center; }
+                                            Rectangle {
+                                                width: 58px; height: 58px; x: (parent.width - self.width) / 2;
+                                                Image { width: 100%; height: 100%; source: root.smart-ring-img; }
+                                                Text { text: root.smart-badge; color: Theme.success; font-size: 13px; font-weight: 800; horizontal-alignment: center; vertical-alignment: center; }
+                                            }
+                                        }
+                                    }
+                                }
+                                if gaming-ta.has-hover : Rectangle {
+                                    border-radius: 8px; background: Theme.popup-bg; border-width: 1px; border-color: Theme.accent;
+                                    VerticalLayout {
+                                        padding: 8px; spacing: 2px; alignment: start;
+                                        Text { text: "Разбор Gaming Ready:"; color: Theme.accent; font-size: 11px; font-weight: 700; }
+                                        Text { text: root.gaming-tooltip; color: Theme.text; font-size: 11px; wrap: word-wrap; }
+                                    }
+                                }
+                                if smart-ta.has-hover : Rectangle {
+                                    border-radius: 8px; background: Theme.popup-bg; border-width: 1px; border-color: Theme.success;
+                                    VerticalLayout {
+                                        padding: 8px; spacing: 2px; alignment: start;
+                                        Text { text: "Статус накопителей:"; color: Theme.success; font-size: 11px; font-weight: 700; }
+                                        Text { text: root.smart-summary + "\n" + root.trim-summary; color: Theme.text; font-size: 11px; wrap: word-wrap; }
+                                    }
+                                }
+                                Text { text: "System Insight Summary"; color: Theme.text; font-size: 12px; font-weight: 600; }
+                                Text { text: root.insight-summary; color: Theme.text-dim; font-size: 11px; wrap: word-wrap; }
+                            }
+                        }
+                    }
+
+                    // Нижние компактные карточки (1-в-1 с Helium)
+                    Card {
+                        VerticalLayout {
+                            padding: 13px; spacing: 5px; alignment: start;
+                            Text { text: "S.M.A.R.T.: " + root.smart-summary; color: Theme.text; font-size: 12.5px; wrap: word-wrap; }
+                            Text { text: root.boot-summary; color: Theme.text-dim; font-size: 12px; wrap: word-wrap; }
+                            Text { text: root.gaming-summary; color: Theme.text-dim; font-size: 12px; wrap: word-wrap; }
+                        }
+                    }
+
+                    Card {
+                        VerticalLayout {
+                            padding: 13px; spacing: 5px; alignment: start;
+                            Text { text: "Hardware Lifespan: Battery Health & SSD TRIM"; color: Theme.text; font-size: 14px; font-weight: 700; }
+                            Text { text: root.power-summary; color: Theme.text-dim; font-size: 12px; wrap: word-wrap; }
+                            Text { text: root.trim-summary; color: Theme.success; font-size: 12px; wrap: word-wrap; }
+                        }
+                    }
+
+                    Card {
+                        VerticalLayout {
+                            padding: 13px; spacing: 6px; alignment: start;
+                            HorizontalLayout {
+                                spacing: 10px; alignment: start;
+                                Text { text: "Kernel Timer Resolution (ntdll.dll) & Scheduler Jitter"; color: Theme.text; font-size: 14px; font-weight: 700; vertical-alignment: center; }
+                                MiniBtn { label: "Measure Scheduler Jitter (40x1 ms)"; clicked => { root.run-bench-jitter(); } }
+                            }
+                            Text { text: root.timer-summary; color: Theme.success; font-size: 12px; wrap: word-wrap; }
+                            if root.bench-jitter != "" : Text { text: root.bench-jitter; color: Theme.cyan; font-size: 12px; wrap: word-wrap; }
+                        }
+                    }
+
+                    Card {
+                        VerticalLayout {
+                            padding: 13px; spacing: 8px; alignment: start;
+                            Text { text: "Quick Hardware Benchmarks"; color: Theme.text; font-size: 14px; font-weight: 700; }
+                            HorizontalLayout {
+                                spacing: 8px; alignment: start;
+                                PillBtn { label: "CPU Benchmark"; clicked => { root.run-bench-cpu(); } }
+                                PillBtn { label: "RAM Test (64 MB)"; clicked => { root.run-bench-ram(); } }
+                                PillBtn { label: "SSD Test (64 MB)"; clicked => { root.run-bench-ssd(); } }
+                            }
+                            if root.bench-cpu != "" : Text { text: "CPU: " + root.bench-cpu; color: Theme.accent; font-size: 12px; }
+                            if root.bench-ram != "" : Text { text: "RAM: " + root.bench-ram; color: Theme.cyan; font-size: 12px; }
+                            if root.bench-ssd != "" : Text { text: "SSD: " + root.bench-ssd; color: Theme.success; font-size: 12px; }
+                        }
+                    }
+
+                    Card {
+                        VerticalLayout {
+                            padding: 13px; spacing: 8px; alignment: start;
+                            HorizontalLayout {
+                                spacing: 8px; alignment: start;
+                                Text { text: "Full-Load Stress Benchmarks (100% Load)"; color: Theme.text; font-size: 14px; font-weight: 700; vertical-alignment: center; }
+                                PillBadge { label: "STRESS TEST"; tone: Theme.warning; }
+                            }
+                            Text { text: "Загружает 100% всех ядер CPU (10 сек), 512 МБ многопоточного STREAM RAM и 256 МБ SSD + Random 4K IOPS."; color: Theme.text-dim; font-size: 12px; wrap: word-wrap; }
+                            HorizontalLayout {
+                                spacing: 8px; alignment: start;
+                                PillBtn { label: "CPU 100% Stress (10s)"; primary: !root.stress-running; clicked => { root.run-stress-cpu(); } }
+                                PillBtn { label: "RAM STREAM 512 MB"; clicked => { root.run-stress-ram(); } }
+                                PillBtn { label: "SSD 256 MB + 4K IOPS"; clicked => { root.run-stress-ssd(); } }
+                                if root.stress-running : PillBtn { label: "Stop Stress"; danger: true; clicked => { root.stop-stress(); } }
+                            }
+                            if root.stress-cpu-res != "" : Text { text: "CPU 100% Stress: " + root.stress-cpu-res; color: Theme.accent; font-size: 12.5px; wrap: word-wrap; }
+                            if root.stress-ram-res != "" : Text { text: "RAM STREAM 512MB: " + root.stress-ram-res; color: Theme.cyan; font-size: 12.5px; wrap: word-wrap; }
+                            if root.stress-ssd-res != "" : Text { text: "SSD 256MB + 4K: " + root.stress-ssd-res; color: Theme.success; font-size: 12.5px; wrap: word-wrap; }
+                        }
+                    }
+                }
+            }
+
+            // ===== ВКЛАДКА 1: ПРОЦЕССЫ (1-в-1 Helium: иконки .exe, без Kill, 1-клик ПКМ!) =====
+            if root.active-tab == 1 : VerticalLayout {
+                vertical-stretch: 1;
+                opacity: root.tab-opacity;
+                animate opacity { duration: Theme.animations-enabled ? 240ms : 0ms; easing: ease-out; }
+                spacing: 9px;
+
+                Card {
+                    VerticalLayout {
+                        padding: 11px;
+                        spacing: 7px;
+                        alignment: start;
+                        HorizontalLayout {
+                            spacing: 8px;
+                            PillBtn { label: "Refresh"; clicked => { root.proc-ctx-open = false; root.refresh-procs(); } }
+                            CheckBox { text: "Auto"; checked <=> root.proc-auto-refresh; }
+                            MiniBtn { label: "0.5s"; clicked => { root.proc-refresh-ms = 500; } }
+                            MiniBtn { label: "1s"; clicked => { root.proc-refresh-ms = 1000; } }
+                            MiniBtn { label: "2s"; clicked => { root.proc-refresh-ms = 2000; } }
+                            PillBadge { label: root.proc-refresh-ms == 500 ? "0.5s FAST" : (root.proc-refresh-ms == 1000 ? "1s" : "2s"); tone: Theme.cyan; }
+                            Text { text: "Filter:"; color: Theme.text-dim; font-size: 12px; vertical-alignment: center; }
+                            LineEdit {
+                                horizontal-stretch: 1;
+                                placeholder-text: "Имя, PID или путь...";
+                                text <=> root.proc-filter;
+                                edited(txt) => { root.filter-procs(txt); }
+                            }
+                            CheckBox {
+                                text: "Hide system";
+                                checked <=> root.proc-hide-sys;
+                                toggled => { root.toggle-proc-hide-sys(); }
+                            }
+                        }
+                        HorizontalLayout {
+                            spacing: 6px;
+                            alignment: start;
+                            Text { text: "Sort by:"; color: Theme.text-dim; font-size: 12px; vertical-alignment: center; }
+                            PillBtn { label: "CPU %" + (root.proc-sort-col == 0 ? (root.proc-sort-asc ? " ^" : " v") : ""); selected: root.proc-sort-col == 0; clicked => { root.sort-procs(0); } }
+                            PillBtn { label: "RAM (MB)" + (root.proc-sort-col == 1 ? (root.proc-sort-asc ? " ^" : " v") : ""); selected: root.proc-sort-col == 1; clicked => { root.sort-procs(1); } }
+                            PillBtn { label: "Name" + (root.proc-sort-col == 2 ? (root.proc-sort-asc ? " ^" : " v") : ""); selected: root.proc-sort-col == 2; clicked => { root.sort-procs(2); } }
+                            PillBtn { label: "Type (USR/SYS)" + (root.proc-sort-col == 3 ? (root.proc-sort-asc ? " ^" : " v") : ""); selected: root.proc-sort-col == 3; clicked => { root.sort-procs(3); } }
+                            Text { text: "| Total: " + root.proc-total; color: Theme.text-dim; font-size: 12px; vertical-alignment: center; }
+                        }
+                    }
+                }
+
+                Card {
+                    vertical-stretch: 1;
+                    VerticalLayout {
+                        padding: 10px;
+                        spacing: 5px;
+                        HorizontalLayout {
+                            padding-left: 8px; padding-right: 8px; spacing: 8px;
+                            Text { width: 58px; text: "PID"; color: Theme.text-dim; font-size: 11.5px; font-weight: 700; }
+                            Text { width: 220px; text: "Process"; color: Theme.text-dim; font-size: 11.5px; font-weight: 700; }
+                            Text { width: 64px; text: "CPU %"; color: Theme.text-dim; font-size: 11.5px; font-weight: 700; }
+                            Text { width: 80px; text: "RAM (MB)"; color: Theme.text-dim; font-size: 11.5px; font-weight: 700; }
+                            Text { width: 42px; text: "Type"; color: Theme.text-dim; font-size: 11.5px; font-weight: 700; }
+                            Text { horizontal-stretch: 1; text: "Executable path"; color: Theme.text-dim; font-size: 11.5px; font-weight: 700; }
+                        }
+                        Rectangle { height: 1px; background: Theme.border; }
+
+                        ListView {
+                            vertical-stretch: 1;
+                            for row in root.proc-rows : Rectangle {
+                                height: 27px;
+                                border-radius: 5px;
+                                background: (root.proc-ctx-open && root.proc-ctx-pid == row.pid) ? Theme.accent-soft : (rta.has-hover ? Theme.surface-hi : transparent);
+                                border-width: (root.proc-ctx-open && root.proc-ctx-pid == row.pid) ? 1px : 0px;
+                                border-color: Theme.accent;
+
+                                rta := TouchArea {
+                                    pointer-event(ev) => {
+                                        if (ev.kind == PointerEventKind.down && ev.button == PointerEventButton.right) {
+                                            // Сразу переоткрываем ПКМ-меню на новом процессе в 1 клик!
+                                            root.proc-ctx-pid = row.pid;
+                                            root.proc-ctx-ppid = row.ppid;
+                                            root.proc-ctx-name = row.name;
+                                            root.proc-ctx-meta = "PPID " + row.ppid + " · " + row.cpu + " · " + row.ram + " · " + row.tag;
+                                            root.proc-ctx-path = row.path;
+                                            root.proc-ctx-cmd = row.cmd;
+                                            root.proc-ctx-x = min(root.width - 235px, max(235px, self.absolute-position.x + self.mouse-x));
+                                            root.proc-ctx-y = min(root.height - 340px, max(60px, self.absolute-position.y + self.mouse-y));
+                                            root.proc-prio-sub-open = false;
+                                            root.proc-ctx-open = true;
+                                        } else if (ev.kind == PointerEventKind.down && ev.button == PointerEventButton.left) {
+                                            root.proc-ctx-open = false;
+                                            root.proc-prio-sub-open = false;
+                                        }
+                                    }
+                                    double-clicked => {
+                                        root.proc-ctx-open = false;
+                                        root.proc-prio-sub-open = false;
+                                        root.open-proc-props(row.pid);
+                                    }
+                                }
+                                HorizontalLayout {
+                                    padding-left: 8px; padding-right: 8px; spacing: 8px;
+                                    Text { width: 58px; text: row.pid; color: Theme.text-dim; font-size: 12px; vertical-alignment: center; }
+                                    HorizontalLayout {
+                                        width: 220px; spacing: 6px; alignment: start;
+                                        Image { width: 16px; height: 16px; y: 5px; source: row.icon; }
+                                        Text { horizontal-stretch: 1; text: row.name; color: row.is-sys ? Theme.text-dim : Theme.text; font-size: 12.5px; font-weight: 500; vertical-alignment: center; overflow: elide; }
+                                    }
+                                    Text { width: 64px; text: row.cpu; color: Theme.text; font-size: 12px; vertical-alignment: center; }
+                                    Text { width: 80px; text: row.ram; color: Theme.text; font-size: 12px; vertical-alignment: center; }
+                                    Text { width: 42px; text: row.tag; color: row.is-sys ? Theme.text-dim : Theme.success; font-size: 11px; font-weight: 700; vertical-alignment: center; }
+                                    Text { horizontal-stretch: 1; text: row.path; color: Theme.text-dim; font-size: 11.5px; vertical-alignment: center; overflow: elide; }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // ===== ВКЛАДКА 2: ОЧИСТКА (1-в-1 Helium: сначала список, потом кнопки!) =====
+            if root.active-tab == 2 : ScrollView {
+                vertical-stretch: 1;
+                opacity: root.tab-opacity;
+                animate opacity { duration: Theme.animations-enabled ? 240ms : 0ms; easing: ease-out; }
+                VerticalLayout {
+                    spacing: 11px;
+                    padding-right: 10px;
+                    alignment: start;
+
+                    Card {
+                        VerticalLayout {
+                            padding: 15px;
+                            spacing: 7px;
+                            alignment: start;
+                            Text { text: "System & App Cache Cleaner"; color: Theme.text; font-size: 15px; font-weight: 700; }
+
+                            for pr in root.clean-presets : HorizontalLayout {
+                                spacing: 8px;
+                                alignment: start;
+                                CheckBox {
+                                    text: pr.label;
+                                    checked: pr.selected;
+                                    toggled => { root.toggle-clean-preset(pr.id); }
+                                }
+                                if pr.size-info != "" : Text { text: pr.size-info; color: Theme.accent; font-size: 12px; vertical-alignment: center; }
+                            }
+
+                            HorizontalLayout {
+                                spacing: 8px;
+                                alignment: start;
+                                Text { text: "Ignore files newer than (hours):"; color: Theme.text-dim; font-size: 12px; vertical-alignment: center; }
+                                LineEdit { width: 60px; text <=> root.clean-min-age; }
+                            }
+
+                            HorizontalLayout {
+                                spacing: 8px;
+                                alignment: start;
+                                PillBtn { label: "Analyze (Dry Run)"; clicked => { root.run-dry-clean(); } }
+                                PillBtn { label: "Clean Selected"; primary: true; clicked => { root.run-real-clean(); } }
+                            }
+
+                            if root.clean-status != "" : Text { text: root.clean-status; color: Theme.accent; font-size: 12px; wrap: word-wrap; }
+                        }
+                    }
+
+                    Card {
+                        VerticalLayout {
+                            padding: 14px;
+                            spacing: 8px;
+                            alignment: start;
+                            HorizontalLayout {
+                                spacing: 10px; alignment: start;
+                                Text { text: "Top-20 Heaviest User Files"; color: Theme.text; font-size: 14.5px; font-weight: 700; vertical-alignment: center; }
+                                PillBtn { label: "Scan Top-20 Files"; clicked => { root.scan-heavy-files(); } }
+                            }
+                            for hf in root.heavy-files : Text { text: hf; color: Theme.text-dim; font-size: 11.5px; overflow: elide; }
+                        }
+                    }
+
+                    Card {
+                        VerticalLayout {
+                            padding: 14px;
+                            spacing: 6px;
+                            alignment: start;
+                            HorizontalLayout {
+                                spacing: 8px; alignment: start;
+                                Text { text: "Who Locks This File?"; color: Theme.text; font-size: 14.5px; font-weight: 700; vertical-alignment: center; }
+                                PillBtn { label: "Pick File"; clicked => { root.pick-locked-file(); } }
+                                PillBtn { label: root.ctx-menu-installed ? "Remove from Right-Click Menu" : "Add to Right-Click Menu"; clicked => { root.toggle-ctx-menu(); } }
+                            }
+                            Text { text: root.locker-status; color: Theme.text-dim; font-size: 11.5px; wrap: word-wrap; }
+                        }
+                    }
+                }
+            }
+
+            // ===== ВКЛАДКА 3: ВОССТАНОВЛЕНИЕ (1-в-1 Helium) =====
+            if root.active-tab == 3 : VerticalLayout {
+                vertical-stretch: 1;
+                opacity: root.tab-opacity;
+                animate opacity { duration: Theme.animations-enabled ? 240ms : 0ms; easing: ease-out; }
+                spacing: 10px;
+
+                if !root.is-admin : Card {
+                    VerticalLayout {
+                        padding: 11px; alignment: start;
+                        Text { text: "Administrator rights (UAC) are required for SFC, DISM, CHKDSK and Restore Points."; color: Theme.warning; font-size: 12px; }
+                    }
+                }
+
+                Card {
+                    vertical-stretch: 1;
+                    VerticalLayout {
+                        padding: 14px;
+                        spacing: 9px;
+                        Text { text: "Windows System Recovery"; color: Theme.text; font-size: 15px; font-weight: 700; }
+                        HorizontalLayout {
+                            spacing: 8px; alignment: start;
+                            PillBtn { label: "Create Restore Point"; clicked => { root.run-recovery(0); } }
+                            PillBtn { label: "sfc /scannow"; clicked => { root.run-recovery(1); } }
+                            PillBtn { label: "DISM /CheckHealth"; clicked => { root.run-recovery(2); } }
+                            PillBtn { label: "DISM /RestoreHealth"; clicked => { root.run-recovery(3); } }
+                            PillBtn { label: "chkdsk C: /f /r"; clicked => { root.run-recovery(4); } }
+                        }
+                        Rectangle { height: 1px; background: Theme.border; }
+                        Text { text: "Live Output Log:"; color: Theme.text-dim; font-size: 12px; font-weight: 600; }
+                        TextEdit { vertical-stretch: 1; read-only: true; text: root.recovery-log; }
+                    }
+                }
+            }
+
+            // ===== ВКЛАДКА 4: ЛОГИ И КРАШИ (1-в-1 Helium: 3 карточки + Parse & Reveal!) =====
+            if root.active-tab == 4 : ScrollView {
+                vertical-stretch: 1;
+                opacity: root.tab-opacity;
+                animate opacity { duration: Theme.animations-enabled ? 240ms : 0ms; easing: ease-out; }
+                VerticalLayout {
+                    spacing: 11px;
+                    padding-right: 10px;
+                    alignment: start;
+
+                    Card {
+                        VerticalLayout {
+                            padding: 14px; spacing: 6px; alignment: start;
+                            HorizontalLayout {
+                                spacing: 8px; alignment: start;
+                                Text { text: "Fast Log File Parser"; color: Theme.text; font-size: 14.5px; font-weight: 700; vertical-alignment: center; }
+                                PillBtn { label: "Open Log File"; clicked => { root.open-log-file(); } }
+                                PillBtn { label: "Open SysPulse Debug Log"; clicked => { root.open-debug-log(); } }
+                            }
+                            Text { text: "Файл дебаг-лога действий: " + root.debug-log-path; color: Theme.text-dim; font-size: 11.5px; }
+                        }
+                    }
+
+                    Card {
+                        VerticalLayout {
+                            padding: 14px; spacing: 7px; alignment: start;
+                            HorizontalLayout {
+                                spacing: 8px; alignment: start;
+                                Text { text: "Windows Crash Reports (Minidump & WER)"; color: Theme.text; font-size: 14.5px; font-weight: 700; vertical-alignment: center; }
+                                MiniBtn { label: "Refresh"; clicked => { root.refresh-crashes(); } }
+                            }
+                            if root.crash-rows.length == 0 : Text { text: "Краш-отчёты не обнаружены."; color: Theme.text-dim; font-size: 12px; }
+                            for cr in root.crash-rows : HorizontalLayout {
+                                spacing: 8px; alignment: start;
+                                Text { text: cr.title; color: Theme.text; font-size: 12px; vertical-alignment: center; overflow: elide; }
+                                MiniBtn { label: "Parse"; clicked => { root.inspect-crash(cr.path); } }
+                                MiniBtn { label: "Reveal"; clicked => { root.reveal-path(cr.path); } }
+                            }
+                        }
+                    }
+
+                    if root.log-inspect-text != "" : Card {
+                        VerticalLayout {
+                            padding: 12px; spacing: 6px; alignment: start;
+                            HorizontalLayout {
+                                Text { text: "Parsed Crash / Log Details"; color: Theme.accent; font-size: 13px; font-weight: 700; vertical-alignment: center; }
+                                Rectangle { horizontal-stretch: 1; }
+                                MiniBtn { label: "Close"; clicked => { root.log-inspect-text = ""; } }
+                            }
+                            TextEdit { height: 170px; read-only: true; text: root.log-inspect-text; }
+                        }
+                    }
+
+                    Card {
+                        VerticalLayout {
+                            padding: 14px; spacing: 8px; alignment: start;
+                            HorizontalLayout {
+                                spacing: 8px; alignment: start;
+                                Text { text: "Windows Event Viewer & LiveKernelEvent"; color: Theme.text; font-size: 14.5px; font-weight: 700; vertical-alignment: center; }
+                                PillBtn { label: "Load Events (7 days)"; clicked => { root.refresh-win-events(); } }
+                            }
+                            if root.win-event-rows.length == 0 : Text { text: "Click 'Load Events (7 days)' to inspect System, Application and LiveKernelReports."; color: Theme.text-dim; font-size: 12px; }
+                            if root.win-event-rows.length > 0 : ListView {
+                                height: 320px;
+                                for ev in root.win-event-rows : Rectangle {
+                                    height: 52px;
+                                    Rectangle {
+                                        x: 0px; y: 2px; width: parent.width - 6px; height: 46px;
+                                        border-radius: 7px; background: Theme.surface-hi;
+                                        VerticalLayout {
+                                            padding: 6px; spacing: 2px; alignment: start;
+                                            HorizontalLayout {
+                                                spacing: 8px; alignment: start;
+                                                Text { text: "[" + ev.level + "]"; color: ev.level == "Critical" || ev.level == "Error" ? Theme.danger : Theme.warning; font-size: 11px; font-weight: 700; }
+                                                Text { text: ev.provider + " (ID " + ev.event-id + ")"; color: Theme.text; font-size: 12px; font-weight: 600; }
+                                                Text { text: ev.time; color: Theme.text-dim; font-size: 11px; }
+                                            }
+                                            Text { text: ev.hint != "" ? ev.hint : ev.msg; color: Theme.cyan; font-size: 11.5px; overflow: elide; }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // ===== ВКЛАДКА 5: БЕЗОПАСНОСТЬ (1-в-1 Helium) =====
+            if root.active-tab == 5 : VerticalLayout {
+                vertical-stretch: 1;
+                opacity: root.tab-opacity;
+                animate opacity { duration: Theme.animations-enabled ? 240ms : 0ms; easing: ease-out; }
+                spacing: 10px;
+
+                HorizontalLayout {
+                    spacing: 7px; alignment: start;
+                    PillBtn { label: "OS Protection"; selected: root.sec-subtab == 0; clicked => { root.sec-subtab = 0; } }
+                    PillBtn { label: "Startup"; selected: root.sec-subtab == 1; clicked => { root.sec-subtab = 1; } }
+                    PillBtn { label: "Hosts & RDP"; selected: root.sec-subtab == 2; clicked => { root.sec-subtab = 2; } }
+                    PillBtn { label: "Threats & Files"; selected: root.sec-subtab == 3; clicked => { root.sec-subtab = 3; } }
+                    PillBtn { label: "Refresh Audit"; clicked => { root.refresh-all(); } }
+                }
+
+                if root.sec-subtab == 0 : ScrollView {
+                    vertical-stretch: 1;
+                    VerticalLayout {
+                        alignment: start;
+                        Card {
+                            VerticalLayout {
+                                padding: 14px; spacing: 8px; alignment: start;
+                                Text { text: "Последнее обновление Windows: " + root.sec-last-update; color: Theme.text; font-size: 12.5px; }
+                                Rectangle { height: 1px; background: Theme.border; }
+                                for s in root.shield-rows : VerticalLayout {
+                                    spacing: 3px; alignment: start;
+                                    HorizontalLayout {
+                                        spacing: 8px; alignment: start;
+                                        Text { text: s.is-ok ? "o" : "!"; color: s.is-ok ? Theme.success : Theme.danger; font-size: 12px; font-weight: 800; vertical-alignment: center; }
+                                        Text { text: s.title + " — " + s.status; color: Theme.text; font-size: 12.5px; vertical-alignment: center; }
+                                        if s.settings-uri != "" : MiniBtn { label: "Windows Settings"; clicked => { root.open-shell(s.settings-uri); } }
+                                    }
+                                    Text { text: "   > " + s.guide; color: Theme.text-dim; font-size: 11px; wrap: word-wrap; }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                if root.sec-subtab == 1 : Card {
+                    vertical-stretch: 1;
+                    VerticalLayout {
+                        padding: 14px; spacing: 6px;
+                        Text { text: "Windows Startup Programs"; color: Theme.text; font-size: 15px; font-weight: 700; }
+                        Text { text: "Displays app name, executable (.exe), and launch path."; color: Theme.text-dim; font-size: 11.5px; }
+                        ListView {
+                            vertical-stretch: 1;
+                            for st in root.startup-rows : Rectangle {
+                                height: 74px;
+                                Rectangle {
+                                    x: 0px; y: 3px; width: parent.width - 8px; height: 68px;
+                                    border-radius: 9px; background: Theme.surface-hi; border-width: 1px; border-color: Theme.border;
+                                    VerticalLayout {
+                                        padding: 8px; spacing: 3px; alignment: start;
+                                        HorizontalLayout {
+                                            spacing: 7px; alignment: start;
+                                            Text { text: st.suspicious ? "!" : "o"; color: st.suspicious ? Theme.warning : Theme.success; font-size: 11.5px; font-weight: 800; vertical-alignment: center; }
+                                            Text { text: st.name; color: Theme.text; font-size: 12.5px; font-weight: 700; vertical-alignment: center; }
+                                            Text { text: "[" + st.scope + "]"; color: Theme.text-dim; font-size: 11px; vertical-alignment: center; }
+                                            Text { text: st.exe-name; color: Theme.cyan; font-size: 12px; font-weight: 600; vertical-alignment: center; }
+                                            MiniBtn { label: "Reveal"; clicked => { root.reveal-path(st.exe-path); } }
+                                            MiniBtn { label: "Check on VT"; clicked => { root.check-startup-vt(st.exe-path); } }
+                                        }
+                                        Text { text: st.exe-path; color: Theme.text-dim; font-size: 11.5px; overflow: elide; }
+                                        if st.args != "" : Text { text: "Аргументы: " + st.args; color: Theme.text-dim; font-size: 10.5px; overflow: elide; }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                if root.sec-subtab == 2 : ScrollView {
+                    vertical-stretch: 1;
+                    VerticalLayout {
+                        alignment: start;
+                        Card {
+                            VerticalLayout {
+                                padding: 14px; spacing: 8px; alignment: start;
+                                Text { text: "Удалённый рабочий стол (RDP): " + root.sec-rdp-status; color: Theme.text; font-size: 13px; }
+                                Rectangle { height: 1px; background: Theme.border; }
+                                Text { text: "Custom hosts file entries:"; color: Theme.text-dim; font-size: 12px; }
+                                Text { text: root.sec-hosts-text; color: Theme.text; font-size: 12px; wrap: word-wrap; }
+                            }
+                        }
+                    }
+                }
+
+                if root.sec-subtab == 3 : ScrollView {
+                    vertical-stretch: 1;
+                    VerticalLayout {
+                        spacing: 10px; padding-right: 8px; alignment: start;
+
+                        Card {
+                            VerticalLayout {
+                                padding: 14px; spacing: 8px; alignment: start;
+                                HorizontalLayout {
+                                    spacing: 10px; alignment: start;
+                                    Text { text: "File Check & VirusTotal"; color: Theme.text; font-size: 14.5px; font-weight: 700; vertical-alignment: center; }
+                                    PillBtn { label: "Inspect File (Hash + VT)"; clicked => { root.pick-file-check(); } }
+                                }
+                                HorizontalLayout {
+                                    spacing: 8px; alignment: start;
+                                    Text { text: "VirusTotal API key (optional):"; color: Theme.text-dim; font-size: 12px; vertical-alignment: center; }
+                                    LineEdit { width: 260px; input-type: password; text <=> root.sec-vt-key; edited(k) => { root.save-vt-key(k); } }
+                                    MiniBtn { label: "Get free key ->"; clicked => { root.open-shell("https://www.virustotal.com/gui/my-apikey"); } }
+                                }
+                                if root.sec-file-report != "" : TextEdit { height: 110px; read-only: true; text: root.sec-file-report; }
+                            }
+                        }
+
+                        Card {
+                            VerticalLayout {
+                                padding: 14px; spacing: 5px; alignment: start;
+                                Text { text: "System Process Masquerading Detector"; color: Theme.text; font-size: 14.5px; font-weight: 700; }
+                                Text { text: root.sec-masq-status; color: Theme.success; font-size: 12px; wrap: word-wrap; }
+                            }
+                        }
+
+                        Card {
+                            VerticalLayout {
+                                padding: 14px; spacing: 8px; alignment: start;
+                                Text { text: "Malware & Miner Checks"; color: Theme.text; font-size: 14.5px; font-weight: 700; }
+                                Text { text: root.sec-miner-status; color: Theme.success; font-size: 12px; }
+                                HorizontalLayout {
+                                    spacing: 8px; alignment: start;
+                                    PillBtn { label: "Defender Quick Scan"; clicked => { root.run-defender-scan(); } }
+                                    PillBtn { label: "Download & Run KVRT"; clicked => { root.run-kvrt(); } }
+                                    PillBtn { label: "Download MinerSearch"; clicked => { root.run-minersearch(); } }
+                                    PillBtn { label: "Upload File to VirusTotal (API)"; clicked => { root.pick-file-check(); } }
+                                }
+                            }
+                        }
+
+                        Card {
+                            VerticalLayout {
+                                padding: 14px; spacing: 8px; alignment: start;
+                                HorizontalLayout {
+                                    spacing: 8px; alignment: start;
+                                    Text { text: "Offline Script & Command Heuristic Analyzer"; color: Theme.text; font-size: 14.5px; font-weight: 700; vertical-alignment: center; }
+                                    PillBadge { label: "100% OFFLINE"; tone: Theme.success; }
+                                }
+                                Text { text: "Scans .ps1 / .bat / .cmd / .vbs / .js / .hta or raw commands for PowerShell obfuscation, LOLBins, Defender tampering, and Shannon entropy."; color: Theme.text-dim; font-size: 11.5px; wrap: word-wrap; }
+                                TextEdit { height: 78px; placeholder-text: "Paste a suspicious command/script or pick a file below..."; text <=> root.sec-script-input; }
+                                HorizontalLayout {
+                                    spacing: 8px; alignment: start;
+                                    PillBtn { label: "Analyze Text"; primary: true; clicked => { root.analyze-script-text(root.sec-script-input); } }
+                                    PillBtn { label: "Pick Script File..."; clicked => { root.analyze-script-file(); } }
+                                }
+                                if root.sec-script-report != "" : TextEdit { height: 120px; read-only: true; text: root.sec-script-report; }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // ===== ВКЛАДКА 6: СЕТЬ (1-в-1 Helium: 4 подвкладки + иконки .exe + VT!) =====
+            if root.active-tab == 6 : VerticalLayout {
+                vertical-stretch: 1;
+                opacity: root.tab-opacity;
+                animate opacity { duration: Theme.animations-enabled ? 240ms : 0ms; easing: ease-out; }
+                spacing: 9px;
+
+                HorizontalLayout {
+                    spacing: 7px; alignment: start;
+                    PillBtn { label: "Active Sockets"; selected: root.net-subtab == 0; clicked => { root.net-subtab = 0; } }
+                    PillBtn { label: "Event Log"; selected: root.net-subtab == 1; clicked => { root.net-subtab = 1; } }
+                    PillBtn { label: "Ping / Jitter & DNS"; selected: root.net-subtab == 2; clicked => { root.net-subtab = 2; } }
+                    PillBtn { label: "Adapter Dump (VPN)"; selected: root.net-subtab == 3; clicked => { root.net-subtab = 3; } }
+                    CheckBox { text: "Auto-refresh (1s)"; checked <=> root.net-auto-refresh; }
+                    PillBtn { label: "Refresh"; clicked => { root.refresh-sockets(); } }
+                }
+
+                // Подвкладка 0: Active Sockets
+                if root.net-subtab == 0 : Card {
+                    vertical-stretch: 1;
+                    VerticalLayout {
+                        padding: 13px;
+                        spacing: 8px;
+
+                        HorizontalLayout {
+                            spacing: 8px; alignment: start;
+                            Text { text: "Filter:"; color: Theme.text-dim; font-size: 12px; vertical-alignment: center; }
+                            LineEdit { width: 260px; placeholder-text: "Process or IP..."; text <=> root.net-filter; edited(txt) => { root.filter-sockets(txt); } }
+                            CheckBox { text: "Hide Loopback"; checked <=> root.net-hide-loopback; toggled => { root.toggle-net-loopback(); } }
+                        }
+
+                        Text { text: "Click one or more processes to filter:"; color: Theme.text-dim; font-size: 12px; }
+                        // Лимит до 3 строк чипов; если больше — плавная вертикальная прокрутка!
+                        ScrollView {
+                            height: min(102px, max(34px, root.net-chip-rows.length * 34px));
+                            VerticalLayout {
+                                spacing: 6px;
+                                padding-right: 6px;
+                                alignment: start;
+                                for chip-row in root.net-chip-rows : HorizontalLayout {
+                                    spacing: 6px;
+                                    alignment: start;
+                                    for ch in chip-row : Rectangle {
+                                        height: 28px;
+                                        border-radius: 14px;
+                                        background: ch.selected ? Theme.accent : (cta.has-hover ? Theme.surface-hi : Theme.bg);
+                                        border-width: 1px;
+                                        border-color: ch.selected ? Theme.accent : Theme.border;
+                                        animate background, border-color { duration: Theme.animations-enabled ? 150ms : 0ms; }
+                                        HorizontalLayout {
+                                            padding-left: 8px; padding-right: 10px; spacing: 5px; alignment: start;
+                                            Image { width: 15px; height: 15px; y: 6px; source: ch.icon; }
+                                            Text { text: ch.name + " (" + ch.count + ")"; color: ch.selected ? Theme.on-accent : Theme.text; font-size: 12px; font-weight: ch.selected ? 700 : 500; vertical-alignment: center; }
+                                        }
+                                        cta := TouchArea { mouse-cursor: pointer; clicked => { root.toggle-net-chip(ch.name); } }
+                                    }
+                                }
+                            }
+                        }
+
+                        Rectangle { height: 1px; background: Theme.border; }
+
+                        HorizontalLayout {
+                            spacing: 6px; alignment: start;
+                            Text { text: "Sort by:"; color: Theme.text-dim; font-size: 12px; vertical-alignment: center; }
+                            PillBtn { label: "Process Name" + (root.net-sort-col == 0 ? (root.net-sort-asc ? " ^" : " v") : ""); selected: root.net-sort-col == 0; clicked => { root.sort-sockets(0); } }
+                            PillBtn { label: "Protocol" + (root.net-sort-col == 1 ? (root.net-sort-asc ? " ^" : " v") : ""); selected: root.net-sort-col == 1; clicked => { root.sort-sockets(1); } }
+                            PillBtn { label: "State" + (root.net-sort-col == 2 ? (root.net-sort-asc ? " ^" : " v") : ""); selected: root.net-sort-col == 2; clicked => { root.sort-sockets(2); } }
+                            PillBtn { label: "Scope" + (root.net-sort-col == 3 ? (root.net-sort-asc ? " ^" : " v") : ""); selected: root.net-sort-col == 3; clicked => { root.sort-sockets(3); } }
+                        }
+
+                        HorizontalLayout {
+                            spacing: 7px; alignment: start;
+                            Text { text: "Rows to export: " + root.net-rows-count; color: Theme.text-dim; font-size: 12px; vertical-alignment: center; }
+                            MiniBtn { label: "Copy Table"; clicked => { root.copy-sockets-table(); } }
+                            MiniBtn { label: "Export CSV"; clicked => { root.export-sockets(true); } }
+                            MiniBtn { label: "Export Table (.txt)"; clicked => { root.export-sockets(false); } }
+                        }
+
+                        ListView {
+                            vertical-stretch: 1;
+                            for s in root.socket-rows : Rectangle {
+                                height: 28px;
+                                background: sta.has-hover ? Theme.surface-hi : transparent;
+                                sta := TouchArea {}
+                                HorizontalLayout {
+                                    padding-left: 6px; padding-right: 6px; spacing: 8px;
+                                    Image { width: 16px; height: 16px; y: 6px; source: s.icon; }
+                                    Text { width: 38px; text: s.proto; color: Theme.text; font-size: 12px; font-weight: 600; vertical-alignment: center; }
+                                    Text { width: 165px; text: s.proc-name; color: Theme.text; font-size: 12.5px; font-weight: 500; vertical-alignment: center; overflow: elide; }
+                                    Text { width: 165px; text: s.local-addr; color: Theme.text-dim; font-size: 12px; vertical-alignment: center; overflow: elide; }
+                                    Text { width: 18px; text: "->"; color: Theme.text-dim; font-size: 12px; vertical-alignment: center; }
+                                    Text { horizontal-stretch: 1; text: s.remote-addr; color: Theme.text; font-size: 12px; vertical-alignment: center; overflow: elide; }
+                                    Text { width: 92px; text: s.state; color: Theme.text-dim; font-size: 11.5px; vertical-alignment: center; overflow: elide; }
+                                    Text { width: 52px; text: "[" + s.scope + "]"; color: s.scope == "WAN" ? Theme.warning : Theme.success; font-size: 11px; vertical-alignment: center; }
+                                    MiniBtn { label: "VT"; clicked => { root.check-ip-vt(s.remote-ip); } }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // Подвкладка 1: Connection Event Log
+                if root.net-subtab == 1 : Card {
+                    vertical-stretch: 1;
+                    VerticalLayout {
+                        padding: 14px; spacing: 8px;
+                        Text { text: "Connection Event Log"; color: Theme.text; font-size: 15px; font-weight: 700; }
+                        ListView {
+                            vertical-stretch: 1;
+                            for ev in root.net-events : Rectangle {
+                                height: 24px;
+                                Text { text: ev.text; color: ev.is-new ? Theme.success : Theme.text-dim; font-size: 12px; vertical-alignment: center; overflow: elide; }
+                            }
+                        }
+                    }
+                }
+
+                // Подвкладка 2: Ping / Jitter & DNS
+                if root.net-subtab == 2 : ScrollView {
+                    vertical-stretch: 1;
+                    VerticalLayout {
+                        alignment: start; spacing: 10px;
+                        Card {
+                            VerticalLayout {
+                                padding: 14px; spacing: 9px; alignment: start;
+                                Text { text: "Network Diagnostics: Router vs ISP"; color: Theme.text; font-size: 15px; font-weight: 700; }
+                                HorizontalLayout {
+                                    spacing: 8px; alignment: start;
+                                    PillBtn { label: "Run Ping / Jitter Test"; clicked => { root.run-net-ping(); } }
+                                    PillBtn { label: "Flush DNS Cache"; clicked => { root.run-flush-dns(); } }
+                                }
+                                if root.net-ping-output != "" : TextEdit { height: 150px; read-only: true; text: root.net-ping-output; }
+                            }
+                        }
+                    }
+                }
+
+                // Подвкладка 3: Adapter Dump (VPN)
+                if root.net-subtab == 3 : VerticalLayout {
+                    vertical-stretch: 1; spacing: 10px;
+                    Card {
+                        VerticalLayout {
+                            padding: 14px; spacing: 8px; alignment: start;
+                            Text { text: "Full Network Adapter & Routing Dump (VPN Diagnostics)"; color: Theme.text; font-size: 15px; font-weight: 700; }
+                            Text { text: "Collects adapters, IP/DNS, NRPT rules, WinINET/WinHTTP proxy, routing table, MTU and TCP/IP global settings (read-only)."; color: Theme.text-dim; font-size: 11.5px; }
+                            HorizontalLayout { alignment: start; PillBtn { label: "Collect Full Network Dump"; clicked => { root.run-net-vpn-dump(); } } }
+                        }
+                    }
+                    if root.net-vpn-output != "" : Card {
+                        vertical-stretch: 1;
+                        VerticalLayout {
+                            padding: 12px;
+                            TextEdit { vertical-stretch: 1; read-only: true; text: root.net-vpn-output; }
+                        }
+                    }
+                }
+            }
+
+            // ===== ВКЛАДКА 7: ТЕЛЕМЕТРИЯ (PawnIO + Античит + Поядерный CPU + CSV-логгер) =====
+            if root.active-tab == 7 : ScrollView {
+                vertical-stretch: 1;
+                opacity: root.tab-opacity;
+                animate opacity { duration: Theme.animations-enabled ? 240ms : 0ms; easing: ease-out; }
+                VerticalLayout {
+                    spacing: 11px;
+                    padding-right: 10px;
+                    alignment: start;
+
+                    // 1. Статус драйвера PawnIO и Античит-защита
+                    Card {
+                        VerticalLayout {
+                            padding: 14px; spacing: 8px; alignment: start;
+                            HorizontalLayout {
+                                spacing: 8px; alignment: start;
+                                Text { text: "Hardware Telemetry Engine (PawnIO / LHM / NVML)"; color: Theme.text; font-size: 15px; font-weight: 700; vertical-alignment: center; }
+                                PillBadge { label: root.tel-pawnio-ok ? "PAWNIO READY" : "USER-MODE + NVML"; tone: root.tel-pawnio-ok ? Theme.success : Theme.cyan; }
+                                if root.tel-lhm-ok : PillBadge { label: "LHM BRIDGE ACTIVE"; tone: Theme.success; }
+                                PillBadge { label: root.tel-anticheat-active ? "ANTI-CHEAT SAFE MODE" : "SAFE"; tone: root.tel-anticheat-active ? Theme.warning : Theme.success; }
+                            }
+                            Text { text: "Драйвер PawnIO (WHQL Open-Source): " + root.tel-pawnio-status; color: Theme.text-dim; font-size: 12px; wrap: word-wrap; }
+                            Text { text: "Античит-детектор (Vanguard/FACEIT/EAC/BattlEye): " + root.tel-anticheat-text; color: root.tel-anticheat-active ? Theme.warning : Theme.success; font-size: 12px; wrap: word-wrap; }
+                            HorizontalLayout {
+                                spacing: 8px; alignment: start;
+                                PillBtn { label: "Обновить датчики"; clicked => { root.refresh-telemetry(); } }
+                                if !root.tel-pawnio-ok : PillBtn { label: "Скачать и установить PawnIO (WHQL)"; primary: true; clicked => { root.pawnio-modal-open = true; } }
+                                if !root.tel-lhm-ok : PillBtn {
+                                    label: "Скачать и запустить мост датчиков (LHM)";
+                                    primary: root.tel-pawnio-ok;
+                                    clicked => { root.lhm-modal-open = true; }
+                                }
+                            }
+                        }
+                    }
+
+                    // 2. OCCT-стиль живые графики прямо в Телеметрии (с общим размером S/M/L!)
+                    Card {
+                        VerticalLayout {
+                            padding: 14px; spacing: 8px; alignment: start;
+                            HorizontalLayout {
+                                spacing: 6px;
+                                Text { text: "Live Telemetry Monitoring"; color: Theme.text; font-size: 14.5px; font-weight: 700; vertical-alignment: center; }
+                                Rectangle { horizontal-stretch: 1; }
+                                Text { text: "Размер всех графиков:"; color: Theme.text-dim; font-size: 11.5px; vertical-alignment: center; }
+                                MiniBtn { label: "S"; clicked => { root.chart-body-height = 64px; } }
+                                MiniBtn { label: "M"; clicked => { root.chart-body-height = 92px; } }
+                                MiniBtn { label: "L"; clicked => { root.chart-body-height = 132px; } }
+                            }
+                            HorizontalLayout {
+                                spacing: 8px;
+                                SparkChart { horizontal-stretch: 1; body-height: root.chart-body-height; title: "CPU Temperature"; value-text: root.live-cpu-temp; header-color: #3a262c; accent-color: #fb923c; y-max: "100°"; y-mid: "50°"; chart-img: root.cpu-temp-chart; }
+                                SparkChart { horizontal-stretch: 1; body-height: root.chart-body-height; title: "CPU Power / GPU Clock"; value-text: root.live-cpu-power; header-color: #263042; accent-color: #fbbf24; y-max: "MAX"; y-mid: "50%"; chart-img: root.cpu-power-chart; }
+                                SparkChart { horizontal-stretch: 1; body-height: root.chart-body-height; title: "GPU Temperature"; value-text: root.live-gpu-temp; header-color: #1f373f; accent-color: #38bdf8; y-max: "100°"; y-mid: "50°"; chart-img: root.gpu-temp-chart; }
+                            }
+                            HorizontalLayout {
+                                spacing: 8px;
+                                SparkChart { horizontal-stretch: 1; body-height: root.chart-body-height; title: "Total CPU Usage"; value-text: root.live-cpu; header-color: #362535; accent-color: #e8799a; y-max: "100"; y-mid: "50"; chart-img: root.cpu-chart; }
+                                SparkChart { horizontal-stretch: 1; body-height: root.chart-body-height; title: "Physical Memory Load"; value-text: root.live-ram; header-color: #2f263e; accent-color: #c099ff; y-max: "100"; y-mid: "50"; chart-img: root.ram-chart; }
+                                SparkChart { horizontal-stretch: 1; body-height: root.chart-body-height; title: "GPU Core Load"; value-text: root.live-gpu-load; header-color: #223044; accent-color: #60a5fa; y-max: "100"; y-mid: "50"; chart-img: root.gpu-load-chart; }
+                            }
+                            HorizontalLayout {
+                                spacing: 8px;
+                                SparkChart { horizontal-stretch: 1; body-height: root.chart-body-height; title: "GPU Memory (VRAM)"; value-text: root.live-vram; header-color: #2c2842; accent-color: #a78bfa; y-max: "100"; y-mid: "50"; chart-img: root.vram-chart; }
+                                SparkChart { horizontal-stretch: 1; body-height: root.chart-body-height; title: "Network Traffic"; value-text: root.live-net; header-color: #243633; accent-color: #34d399; y-max: "2M"; y-mid: "1M"; chart-img: root.net-chart; }
+                            }
+                        }
+                    }
+
+                    // 3. Фоновый CSV-логгер телеметрии для игр
+                    Card {
+                        VerticalLayout {
+                            padding: 14px; spacing: 8px; alignment: start;
+                            HorizontalLayout {
+                                spacing: 8px; alignment: start;
+                                Text { text: "Background Game Telemetry Logger (CSV)"; color: Theme.text; font-size: 14.5px; font-weight: 700; vertical-alignment: center; }
+                                if root.tel-logging : PillBadge { label: "REC"; tone: Theme.danger; }
+                            }
+                            Text { text: root.tel-log-status; color: Theme.cyan; font-size: 12px; wrap: word-wrap; }
+                            HorizontalLayout {
+                                spacing: 8px; alignment: start;
+                                PillBtn {
+                                    label: root.tel-logging ? "Остановить запись CSV" : "Начать запись в фоне (CSV)";
+                                    primary: !root.tel-logging;
+                                    danger: root.tel-logging;
+                                    clicked => { root.toggle-tel-logging(); }
+                                }
+                                PillBtn { label: "Открыть папку telemetry"; clicked => { root.open-tel-folder(); } }
+                            }
+                        }
+                    }
+
+                    // 3. Поядерная загрузка и частота CPU
+                    Card {
+                        VerticalLayout {
+                            padding: 14px; spacing: 7px; alignment: start;
+                            Text { text: "Per-Core CPU Load & Clock (" + root.tel-cores.length + " threads)"; color: Theme.text; font-size: 14.5px; font-weight: 700; }
+                            for c in root.tel-cores : HorizontalLayout {
+                                spacing: 10px;
+                                Text { width: 72px; text: c.label; color: Theme.text-dim; font-size: 12px; font-weight: 600; vertical-alignment: center; }
+                                Rectangle {
+                                    horizontal-stretch: 1; height: 10px; y: 4px; border-radius: 5px; background: Theme.bg; border-width: 1px; border-color: Theme.border; clip: true;
+                                    Rectangle {
+                                        x: 0px; y: 0px; height: parent.height;
+                                        width: parent.width * max(0.02, min(1.0, c.frac));
+                                        border-radius: 5px;
+                                        background: c.frac > 0.85 ? Theme.danger : (c.frac > 0.55 ? Theme.warning : Theme.accent);
+                                    }
+                                }
+                                Text { width: 52px; text: c.pct-text; color: Theme.text; font-size: 12px; font-weight: 600; vertical-alignment: center; }
+                                Text { width: 78px; text: c.freq; color: Theme.cyan; font-size: 12px; vertical-alignment: center; }
+                            }
+                        }
+                    }
+
+                    // 4. Аппаратные датчики (PawnIO / LibreHardwareMonitor / ACPI WMI)
+                    Card {
+                        VerticalLayout {
+                            padding: 14px; spacing: 7px; alignment: start;
+                            Text { text: "Hardware Sensors (" + root.tel-sensors.length + ")"; color: Theme.text; font-size: 14.5px; font-weight: 700; }
+                            if root.tel-sensors.length == 0 : Text {
+                                text: "Дополнительные датчики материнской платы не обнаружены (запустите LibreHardwareMonitor с драйвером PawnIO для чтения температур CPU/VRM, напряжений и оборотов вентиляторов).";
+                                color: Theme.text-dim; font-size: 12px; wrap: word-wrap;
+                            }
+                            for sn in root.tel-sensors : HorizontalLayout {
+                                spacing: 10px;
+                                Text { width: 100px; text: "[" + sn.category + "]"; color: Theme.accent; font-size: 12px; font-weight: 600; }
+                                Text { horizontal-stretch: 1; text: sn.name; color: Theme.text; font-size: 12px; overflow: elide; }
+                                Text { width: 110px; text: sn.value; color: Theme.success; font-size: 12px; font-weight: 700; }
+                                Text { width: 100px; text: sn.source; color: Theme.text-dim; font-size: 11px; }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // ===== ВКЛАДКА 8: ЖЕЛЕЗО (PRIVATE LOCAL-ONLY — 1-в-1 сгруппированные карточки!) =====
+            if root.active-tab == 8 : ScrollView {
+                vertical-stretch: 1;
+                opacity: root.tab-opacity;
+                animate opacity { duration: Theme.animations-enabled ? 240ms : 0ms; easing: ease-out; }
+                VerticalLayout {
+                    spacing: 11px;
+                    padding-right: 10px;
+                    alignment: start;
+
+                    Card {
+                        VerticalLayout {
+                            padding: 13px; spacing: 8px; alignment: start;
+                            HorizontalLayout {
+                                spacing: 8px; alignment: start;
+                                PillBadge { label: "LOCAL-ONLY"; tone: Theme.warning; }
+                                Text { text: "Private Local-Only view: serial numbers, UUIDs and MAC addresses are NEVER exported to AI Report, HTML Passport, JSON snapshots or logs."; color: Theme.text-dim; font-size: 11.5px; vertical-alignment: center; wrap: word-wrap; }
+                            }
+                            HorizontalLayout {
+                                spacing: 8px; alignment: start;
+                                PillBtn { label: "Refresh Inventory"; clicked => { root.refresh-priv-hw(); } }
+                                PillBtn { label: root.priv-mask ? "Show Serials" : "Mask Serials (Demo)"; selected: root.priv-mask; clicked => { root.toggle-priv-mask(); } }
+                                PillBtn { label: "Copy Locally"; clicked => { root.copy-priv-hw(); } }
+                                Text { text: "| Captured: " + root.priv-captured; color: Theme.text-dim; font-size: 11.5px; vertical-alignment: center; }
+                            }
+                        }
+                    }
+
+                    Card {
+                        VerticalLayout {
+                            padding: 14px; spacing: 6px; alignment: start;
+                            Text { text: "System, SMBIOS, Motherboard & BIOS"; color: Theme.text; font-size: 15px; font-weight: 700; }
+                            for r in root.priv-sys-rows : HorizontalLayout {
+                                spacing: 12px; alignment: start;
+                                Text { width: 140px; text: r.k; color: Theme.text-dim; font-size: 12px; }
+                                Text { horizontal-stretch: 1; text: r.v; color: r.accent ? Theme.accent : Theme.text; font-size: 12.5px; wrap: word-wrap; }
+                            }
+                        }
+                    }
+
+                    Card {
+                        VerticalLayout {
+                            padding: 14px; spacing: 8px; alignment: start;
+                            Text { text: "Memory Modules (RAM) (" + root.priv-ram-rows.length + ")"; color: Theme.text; font-size: 15px; font-weight: 700; }
+                            for r in root.priv-ram-rows : Rectangle {
+                                border-radius: 9px; background: Theme.surface-hi; border-width: 1px; border-color: Theme.border;
+                                VerticalLayout {
+                                    padding: 10px; spacing: 2px; alignment: start;
+                                    Text { text: r.k; color: Theme.accent; font-size: 12.5px; font-weight: 600; }
+                                    Text { text: r.v; color: Theme.text; font-size: 12px; wrap: word-wrap; }
+                                }
+                            }
+                        }
+                    }
+
+                    HorizontalLayout {
+                        spacing: 10px;
+                        Card {
+                            horizontal-stretch: 1;
+                            VerticalLayout {
+                                padding: 14px; spacing: 8px; alignment: start;
+                                Text { text: "Storage Drives (" + root.priv-disk-rows.length + ")"; color: Theme.text; font-size: 15px; font-weight: 700; }
+                                for r in root.priv-disk-rows : Rectangle {
+                                    border-radius: 9px; background: Theme.surface-hi; border-width: 1px; border-color: Theme.border;
+                                    VerticalLayout {
+                                        padding: 10px; spacing: 2px; alignment: start;
+                                        Text { text: r.k; color: Theme.text; font-size: 12.5px; font-weight: 600; }
+                                        Text { text: r.v; color: Theme.accent; font-size: 11.5px; wrap: word-wrap; }
+                                    }
+                                }
+                            }
+                        }
+                        Card {
+                            horizontal-stretch: 1;
+                            VerticalLayout {
+                                padding: 14px; spacing: 8px; alignment: start;
+                                Text { text: "Monitors (EDID) (" + root.priv-mon-rows.length + ")"; color: Theme.text; font-size: 15px; font-weight: 700; }
+                                for r in root.priv-mon-rows : Rectangle {
+                                    border-radius: 9px; background: Theme.surface-hi; border-width: 1px; border-color: Theme.border;
+                                    VerticalLayout {
+                                        padding: 10px; spacing: 2px; alignment: start;
+                                        Text { text: r.k; color: Theme.text; font-size: 12.5px; font-weight: 600; }
+                                        Text { text: r.v; color: Theme.accent; font-size: 11.5px; wrap: word-wrap; }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    Card {
+                        VerticalLayout {
+                            padding: 14px; spacing: 8px; alignment: start;
+                            Text { text: "Physical Network Adapters (MAC) (" + root.priv-nic-rows.length + ")"; color: Theme.text; font-size: 15px; font-weight: 700; }
+                            for r in root.priv-nic-rows : Rectangle {
+                                border-radius: 9px; background: Theme.surface-hi; border-width: 1px; border-color: Theme.border;
+                                VerticalLayout {
+                                    padding: 10px; spacing: 2px; alignment: start;
+                                    Text { text: r.k; color: Theme.text; font-size: 12.5px; font-weight: 600; }
+                                    Text { text: r.v; color: Theme.accent; font-size: 11.5px; wrap: word-wrap; }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // ===== ВКЛАДКА 9: ДЕМО-СТЕНД =====
+            if root.active-tab == 9 : ScrollView {
+                vertical-stretch: 1;
+                VerticalLayout {
+                    alignment: start;
+                    Card {
+                        VerticalLayout {
+                            padding: 16px; spacing: 10px; alignment: start;
+                            Text { text: "Commission Demo Stand"; color: Theme.text; font-size: 15px; font-weight: 700; }
+                            Text { text: root.demo-status; color: Theme.cyan; font-size: 12.5px; wrap: word-wrap; }
+                            HorizontalLayout {
+                                spacing: 8px; alignment: start;
+                                PillBtn { label: "Activate Demo Stand"; primary: true; clicked => { root.activate-demo(); } }
+                                PillBtn { label: "Cleanup Demo Files"; danger: true; clicked => { root.cleanup-demo(); } }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        }
+    }
+
+    // Всплывающая подсказка для «Здоровья ПК» при наведении на карточку в сайдбаре
+    if health-ta.has-hover : Card {
+        x: 234px;
+        y: 96px;
+        width: 320px;
+        background: Theme.popup-bg;
+        border-color: Theme.accent;
+        VerticalLayout {
+            padding: 10px;
+            spacing: 4px;
+            alignment: start;
+            Text { text: "Почему здоровье ПК = " + root.health-score + "%:"; color: Theme.accent; font-size: 12px; font-weight: 700; }
+            Text { text: root.health-tooltip; color: Theme.text; font-size: 12px; wrap: word-wrap; }
+        }
+    }
+
+    // ===== КОНТЕКСТНОЕ МЕНЮ ПКМ ДЛЯ ПРОЦЕССОВ (непрозрачное + подменю CPU Priority сбоку!) =====
+    if root.proc-ctx-open : Card {
+        x: root.proc-ctx-x;
+        y: root.proc-ctx-y;
+        width: 226px;
+        background: Theme.popup-bg;
+        border-color: Theme.accent;
+
+        VerticalLayout {
+            padding: 7px;
+            spacing: 1px;
+            alignment: start;
+
+            Text { text: root.proc-ctx-name + " (PID " + root.proc-ctx-pid + ")"; color: Theme.text; font-size: 12px; font-weight: 700; overflow: elide; }
+            Text { text: root.proc-ctx-meta; color: Theme.text-dim; font-size: 10.5px; overflow: elide; }
+            Rectangle { height: 1px; background: Theme.border; }
+            CtxMenuItem { label: "Kill Process"; danger: true; clicked => { root.proc-ctx-open = false; root.proc-prio-sub-open = false; root.kill-proc(root.proc-ctx-pid, false); } }
+            CtxMenuItem { label: "Kill Process Tree"; danger: true; clicked => { root.proc-ctx-open = false; root.proc-prio-sub-open = false; root.kill-proc(root.proc-ctx-pid, true); } }
+            Rectangle { height: 1px; background: Theme.border; }
+            CtxMenuItem { label: "Suspend"; clicked => { root.proc-ctx-open = false; root.proc-prio-sub-open = false; root.suspend-proc(root.proc-ctx-pid, true); } }
+            CtxMenuItem { label: "Resume"; clicked => { root.proc-ctx-open = false; root.proc-prio-sub-open = false; root.suspend-proc(root.proc-ctx-pid, false); } }
+
+            // Один пункт CPU Priority > с вылетающим сбоку подменю при наведении/клике
+            Rectangle {
+                height: 27px;
+                border-radius: 6px;
+                background: (prio-ta.has-hover || root.proc-prio-sub-open) ? Theme.surface-hi : transparent;
+                HorizontalLayout {
+                    padding-left: 10px;
+                    padding-right: 10px;
+                    Text { text: "CPU Priority"; color: Theme.text; font-size: 13px; vertical-alignment: center; }
+                    Rectangle { horizontal-stretch: 1; }
+                    Text { text: ">"; color: Theme.text-dim; font-size: 12px; font-weight: 700; vertical-alignment: center; }
+                }
+                prio-ta := TouchArea {
+                    mouse-cursor: pointer;
+                    moved => { root.proc-prio-sub-open = true; }
+                    clicked => { root.proc-prio-sub-open = !root.proc-prio-sub-open; }
+                }
+            }
+
+            CtxMenuItem { label: "Efficiency Mode (EcoQoS)"; clicked => { root.proc-ctx-open = false; root.proc-prio-sub-open = false; root.ecoqos-proc(root.proc-ctx-pid, true); } }
+            Rectangle { height: 1px; background: Theme.border; }
+            CtxMenuItem { label: "Reveal in Explorer"; clicked => { root.proc-ctx-open = false; root.proc-prio-sub-open = false; root.open-proc-folder(root.proc-ctx-path); } }
+            CtxMenuItem { label: "Scan (.exe + VT)"; clicked => { root.proc-ctx-open = false; root.proc-prio-sub-open = false; root.scan-proc-vt(root.proc-ctx-path); } }
+            CtxMenuItem { label: "View Process Sockets"; clicked => { root.proc-ctx-open = false; root.proc-prio-sub-open = false; root.view-proc-sockets(root.proc-ctx-name); } }
+            Rectangle { height: 1px; background: Theme.border; }
+            CtxMenuItem { label: "Copy PID"; clicked => { root.proc-ctx-open = false; root.proc-prio-sub-open = false; root.copy-text("" + root.proc-ctx-pid); } }
+            CtxMenuItem { label: "Copy Path"; clicked => { root.proc-ctx-open = false; root.proc-prio-sub-open = false; root.copy-text(root.proc-ctx-path); } }
+            CtxMenuItem { label: "Copy Command Line"; clicked => { root.proc-ctx-open = false; root.proc-prio-sub-open = false; root.copy-text(root.proc-ctx-cmd); } }
+            Rectangle { height: 1px; background: Theme.border; }
+            CtxMenuItem { label: "Properties..."; clicked => { root.proc-ctx-open = false; root.proc-prio-sub-open = false; root.open-proc-props(root.proc-ctx-pid); } }
+        }
+    }
+
+    // Вылетающее сбоку подменю CPU Priority (автоматически открывается справа или слева, если близко к краю)
+    if root.proc-ctx-open && root.proc-prio-sub-open : Card {
+        x: (root.proc-ctx-x + 228px + 156px <= root.width) ? (root.proc-ctx-x + 228px) : (root.proc-ctx-x - 158px);
+        y: root.proc-ctx-y + 144px;
+        width: 154px;
+        background: Theme.popup-bg;
+        border-color: Theme.accent;
+
+        VerticalLayout {
+            padding: 6px;
+            spacing: 1px;
+            alignment: start;
+            CtxMenuItem { label: "High"; clicked => { root.proc-ctx-open = false; root.proc-prio-sub-open = false; root.priority-proc(root.proc-ctx-pid, 3); } }
+            CtxMenuItem { label: "Above Normal"; clicked => { root.proc-ctx-open = false; root.proc-prio-sub-open = false; root.priority-proc(root.proc-ctx-pid, 2); } }
+            CtxMenuItem { label: "Normal"; clicked => { root.proc-ctx-open = false; root.proc-prio-sub-open = false; root.priority-proc(root.proc-ctx-pid, 1); } }
+            CtxMenuItem { label: "Low"; clicked => { root.proc-ctx-open = false; root.proc-prio-sub-open = false; root.priority-proc(root.proc-ctx-pid, 0); } }
+        }
+    }
+
+    // ===== ПЛАВАЮЩЕЕ ОКНО: SETTINGS (всегда непрозрачное и чёткое!) =====
+    if root.settings-modal-open : Rectangle {
+        x: 0px; y: 0px; width: parent.width; height: parent.height;
+        background: #00000080;
+        TouchArea { clicked => { root.settings-modal-open = false; } }
+
+        Card {
+            x: (parent.width - self.width) / 2;
+            y: (parent.height - self.height) / 2;
+            width: 470px;
+            height: min(560px, parent.height - 60px);
+            background: Theme.modal-bg;
+            border-color: Theme.border;
+
+            TouchArea {} // не закрывать при клике внутри
+
+            VerticalLayout {
+                padding: 18px;
+                spacing: 12px;
+
+                HorizontalLayout {
+                    Text { text: "Settings"; color: Theme.text; font-size: 16px; font-weight: 700; vertical-alignment: center; }
+                    Rectangle { horizontal-stretch: 1; }
+                    MiniBtn { label: "X"; clicked => { root.settings-modal-open = false; } }
+                }
+                Rectangle { height: 1px; background: Theme.border; }
+
+                ScrollView {
+                    vertical-stretch: 1;
+                    VerticalLayout {
+                        spacing: 12px;
+                        padding-right: 6px;
+                        alignment: start;
+
+                        Text { text: "APPEARANCE"; color: Theme.text-dim; font-size: 10.5px; font-weight: 700; }
+
+                        HorizontalLayout {
+                            Text { text: "Theme"; color: Theme.text; font-size: 13px; vertical-alignment: center; }
+                            Rectangle { horizontal-stretch: 1; }
+                            HorizontalLayout {
+                                spacing: 6px;
+                                PillBtn { label: "Dark"; selected: root.theme-id == 0; clicked => { root.apply-theme(0); } }
+                                PillBtn { label: "Light"; selected: root.theme-id == 1; clicked => { root.apply-theme(1); } }
+                            }
+                        }
+
+                        Text { text: "Presets & custom themes"; color: Theme.text-dim; font-size: 11px; }
+                        HorizontalLayout {
+                            spacing: 6px; alignment: start;
+                            PillBtn { label: "Catppuccin Mocha"; selected: root.theme-id == 2; clicked => { root.apply-theme(2); } }
+                            PillBtn { label: "Tokyo Night"; selected: root.theme-id == 3; clicked => { root.apply-theme(3); } }
+                            PillBtn { label: "Nord"; selected: root.theme-id == 4; clicked => { root.apply-theme(4); } }
+                        }
+                        HorizontalLayout {
+                            spacing: 6px; alignment: start;
+                            PillBtn { label: "OLED Black"; selected: root.theme-id == 5; clicked => { root.apply-theme(5); } }
+                            PillBtn { label: "Light Frost"; selected: root.theme-id == 6; clicked => { root.apply-theme(6); } }
+                            PillBtn { label: "Emerald"; selected: root.theme-id == 7; clicked => { root.apply-theme(7); } }
+                            PillBtn { label: "Crimson"; selected: root.theme-id == 8; clicked => { root.apply-theme(8); } }
+                        }
+
+                        HorizontalLayout {
+                            VerticalLayout {
+                                alignment: center;
+                                Text { text: "Accent color"; color: Theme.text; font-size: 13px; }
+                                Text { text: "Buttons, gauges and brand accent"; color: Theme.text-dim; font-size: 10.5px; }
+                            }
+                            Rectangle { horizontal-stretch: 1; }
+                            HorizontalLayout {
+                                spacing: 6px; alignment: end;
+                                AccentDot { dot-color: #c099ff; selected: root.accent-id == 0; clicked => { root.apply-accent(0); } }
+                                AccentDot { dot-color: #34d399; selected: root.accent-id == 1; clicked => { root.apply-accent(1); } }
+                                AccentDot { dot-color: #38bdf8; selected: root.accent-id == 2; clicked => { root.apply-accent(2); } }
+                                AccentDot { dot-color: #fbbf24; selected: root.accent-id == 3; clicked => { root.apply-accent(3); } }
+                                AccentDot { dot-color: #f87171; selected: root.accent-id == 4; clicked => { root.apply-accent(4); } }
+                            }
+                        }
+
+                        Rectangle { height: 1px; background: Theme.border; }
+                        Text { text: "EFFECTS & SYSTEM"; color: Theme.text-dim; font-size: 11px; font-weight: 700; }
+
+                        HorizontalLayout {
+                            VerticalLayout {
+                                alignment: center;
+                                Text { text: "Liquid Glass"; color: Theme.text; font-size: 13px; font-weight: 500; }
+                                Text { text: "Translucent glass panels with Windows 11 Acrylic blur"; color: Theme.text-dim; font-size: 11px; }
+                            }
+                            Rectangle { horizontal-stretch: 1; }
+                            ToggleSwitch { checked: root.liquid-glass; toggled => { root.toggle-liquid-glass(); } }
+                        }
+
+                        if root.liquid-glass : HorizontalLayout {
+                            spacing: 10px;
+                            Text { text: "Glass strength: " + Math.round(root.glass-strength * 100) + "%"; color: Theme.text-dim; font-size: 12px; vertical-alignment: center; width: 130px; }
+                            Slider {
+                                horizontal-stretch: 1;
+                                minimum: 15;
+                                maximum: 100;
+                                value: root.glass-strength * 100;
+                                changed(v) => { root.set-glass-strength(v / 100.0); }
+                            }
+                        }
+
+                        HorizontalLayout {
+                            VerticalLayout {
+                                alignment: center;
+                                Text { text: "Custom window bar"; color: Theme.text; font-size: 13px; font-weight: 500; }
+                                Text { text: "Hide native OS frame and use integrated SysPulse bar"; color: Theme.text-dim; font-size: 11px; }
+                            }
+                            Rectangle { horizontal-stretch: 1; }
+                            ToggleSwitch { checked: root.custom-titlebar; toggled => { root.toggle-custom-titlebar(); } }
+                        }
+
+                        HorizontalLayout {
+                            VerticalLayout {
+                                alignment: center;
+                                Text { text: "Smooth animations"; color: Theme.text; font-size: 13px; font-weight: 500; }
+                                Text { text: "Sliding tab indicator, fades and transitions"; color: Theme.text-dim; font-size: 11px; }
+                            }
+                            Rectangle { horizontal-stretch: 1; }
+                            ToggleSwitch { checked: root.animations-enabled; toggled => { root.toggle-animations(); } }
+                        }
+
+                        HorizontalLayout {
+                            Text { text: "Language"; color: Theme.text; font-size: 13px; vertical-alignment: center; }
+                            Rectangle { horizontal-stretch: 1; }
+                            HorizontalLayout {
+                                spacing: 6px;
+                                PillBtn { label: "Русский"; selected: !root.lang-en; clicked => { if (root.lang-en) { root.toggle-lang(); } } }
+                                PillBtn { label: "English"; selected: root.lang-en; clicked => { if (!root.lang-en) { root.toggle-lang(); } } }
+                            }
+                        }
+
+                        HorizontalLayout {
+                            Text { text: "Explorer Right-Click Menu"; color: Theme.text; font-size: 13px; vertical-alignment: center; }
+                            Rectangle { horizontal-stretch: 1; }
+                            ToggleSwitch { checked: root.ctx-menu-installed; toggled => { root.toggle-ctx-menu(); } }
+                        }
+
+                        HorizontalLayout {
+                            spacing: 8px; alignment: start;
+                            PillBtn { label: "Open Data Folder"; clicked => { root.open-data-folder(); } }
+                        }
+                        Text { text: root.data-dir-path; color: Theme.text-dim; font-size: 11px; wrap: word-wrap; }
+                    }
+                }
+            }
+        }
+    }
+
+    // ===== ПЛАВАЮЩЕЕ ОКНО: PC SPECS =====
+    if root.specs-modal-open : Rectangle {
+        x: 0px; y: 0px; width: parent.width; height: parent.height;
+        background: #00000080;
+        TouchArea { clicked => { root.specs-modal-open = false; } }
+
+        Card {
+            x: (parent.width - self.width) / 2;
+            y: (parent.height - self.height) / 2;
+            width: min(680px, parent.width - 80px);
+            height: min(460px, parent.height - 80px);
+            background: Theme.modal-bg;
+            TouchArea {}
+            VerticalLayout {
+                padding: 16px; spacing: 10px;
+                HorizontalLayout {
+                    Text { text: "PC Specs Passport"; color: Theme.text; font-size: 16px; font-weight: 700; vertical-alignment: center; }
+                    Rectangle { horizontal-stretch: 1; }
+                    MiniBtn { label: "X"; clicked => { root.specs-modal-open = false; } }
+                }
+                TextEdit { vertical-stretch: 1; read-only: true; text: root.specs-text; }
+                HorizontalLayout {
+                    alignment: start;
+                    PillBtn { label: "Copy to Clipboard"; primary: true; clicked => { root.copy-text(root.specs-text); } }
+                }
+            }
+        }
+    }
+
+    // ===== МОДАЛЬНОЕ ОКНО: СВОЙСТВА ПРОЦЕССА (5 ВКЛАДОК) =====
+    if root.proc-props-open : Rectangle {
+        x: 0px; y: 0px; width: parent.width; height: parent.height;
+        background: #00000080;
+        TouchArea { clicked => { root.proc-props-open = false; } }
+
+        Card {
+            x: (parent.width - self.width) / 2;
+            y: (parent.height - self.height) / 2;
+            width: min(820px, parent.width - 80px);
+            height: min(580px, parent.height - 80px);
+            background: Theme.modal-bg;
+            TouchArea {}
+
+            VerticalLayout {
+                padding: 16px; spacing: 10px;
+                HorizontalLayout {
+                    Text { text: "Properties: " + root.proc-props-title; color: Theme.text; font-size: 15.5px; font-weight: 700; vertical-alignment: center; overflow: elide; }
+                    Rectangle { horizontal-stretch: 1; }
+                    MiniBtn { label: "X"; clicked => { root.proc-props-open = false; } }
+                }
+                HorizontalLayout {
+                    spacing: 6px; alignment: start;
+                    PillBtn { label: "General"; selected: root.proc-props-tab == 0; clicked => { root.proc-props-tab = 0; } }
+                    PillBtn { label: "DLL / Modules (" + root.proc-props-modules.length + ")"; selected: root.proc-props-tab == 1; clicked => { root.proc-props-tab = 1; } }
+                    PillBtn { label: "Threads (" + root.proc-props-threads.length + ")"; selected: root.proc-props-tab == 2; clicked => { root.proc-props-tab = 2; } }
+                    PillBtn { label: "Services (" + root.proc-props-services.length + ")"; selected: root.proc-props-tab == 3; clicked => { root.proc-props-tab = 3; } }
+                    PillBtn { label: "Sockets (" + root.proc-props-sockets.length + ")"; selected: root.proc-props-tab == 4; clicked => { root.proc-props-tab = 4; } }
+                }
+
+                if root.proc-props-tab == 0 : ScrollView {
+                    vertical-stretch: 1;
+                    VerticalLayout {
+                        spacing: 10px; alignment: start;
+                        TextEdit { height: 220px; read-only: true; text: root.proc-props-general; }
+                        if root.proc-props-heuristics != "" : Card {
+                            VerticalLayout {
+                                padding: 10px; spacing: 4px; alignment: start;
+                                Text { text: "Offline Command Line Heuristics"; color: Theme.warning; font-size: 12px; font-weight: 700; }
+                                Text { text: root.proc-props-heuristics; color: Theme.text; font-size: 11.5px; wrap: word-wrap; }
+                            }
+                        }
+                        HorizontalLayout {
+                            spacing: 8px; alignment: start;
+                            PillBtn { label: "Suspend"; clicked => { root.suspend-proc(root.proc-props-pid, true); } }
+                            PillBtn { label: "Resume"; clicked => { root.suspend-proc(root.proc-props-pid, false); } }
+                            PillBtn { label: "Kill Process"; danger: true; clicked => { root.kill-proc(root.proc-props-pid, false); root.proc-props-open = false; } }
+                        }
+                    }
+                }
+                if root.proc-props-tab == 1 : ListView { vertical-stretch: 1; for m in root.proc-props-modules : Rectangle { height: 23px; Text { text: m; color: Theme.text; font-size: 11.5px; vertical-alignment: center; overflow: elide; } } }
+                if root.proc-props-tab == 2 : ListView { vertical-stretch: 1; for t in root.proc-props-threads : Rectangle { height: 23px; Text { text: t; color: Theme.cyan; font-size: 11.5px; vertical-alignment: center; overflow: elide; } } }
+                if root.proc-props-tab == 3 : ListView { vertical-stretch: 1; for sv in root.proc-props-services : Rectangle { height: 25px; Text { text: sv; color: Theme.success; font-size: 11.5px; vertical-alignment: center; overflow: elide; } } }
+                if root.proc-props-tab == 4 : ListView { vertical-stretch: 1; for sk in root.proc-props-sockets : Rectangle { height: 25px; Text { text: sk; color: Theme.text; font-size: 11.5px; vertical-alignment: center; overflow: elide; } } }
+            }
+        }
+    }
+
+    // ===== МОДАЛЬНОЕ ОКНО: ПОДТВЕРЖДЕНИЕ ЗАГРУЗКИ PAWNIO (С АВТОРСТВОМ) =====
+    if root.pawnio-modal-open : Rectangle {
+        x: 0px; y: 0px; width: parent.width; height: parent.height;
+        background: #00000080;
+        TouchArea { clicked => { root.pawnio-modal-open = false; } }
+
+        Card {
+            x: (parent.width - self.width) / 2;
+            y: (parent.height - self.height) / 2;
+            width: min(560px, parent.width - 60px);
+            background: Theme.modal-bg;
+            border-color: Theme.accent;
+            TouchArea {}
+
+            VerticalLayout {
+                padding: 18px;
+                spacing: 10px;
+                alignment: start;
+
+                HorizontalLayout {
+                    Text { text: "Установка внешнего драйвера PawnIO (WHQL)"; color: Theme.text; font-size: 15.5px; font-weight: 700; vertical-alignment: center; }
+                    Rectangle { horizontal-stretch: 1; }
+                    MiniBtn { label: "X"; clicked => { root.pawnio-modal-open = false; } }
+                }
+                Rectangle { height: 1px; background: Theme.border; }
+
+                Text {
+                    text: "Внимание: установщик будет загружен напрямую из стороннего официального репозитория GitHub. SysPulse не является автором данного драйвера и не включает его в свой код.";
+                    color: Theme.warning;
+                    font-size: 12.5px;
+                    wrap: word-wrap;
+                }
+                Text {
+                    text: "• Проект: PawnIO (WHQL-подписанный open-source драйвер)\n• Автор: namazso (все права принадлежат автору проекта)\n• Источник: https://github.com/namazso/PawnIO.Setup\n• Куда сохранится: %LOCALAPPDATA%\\SysPulse\\tools\\PawnIO_setup.exe";
+                    color: Theme.text;
+                    font-size: 12px;
+                    wrap: word-wrap;
+                }
+
+                HorizontalLayout {
+                    spacing: 8px;
+                    alignment: start;
+                    PillBtn {
+                        label: "Скачать и запустить установщик";
+                        primary: true;
+                        clicked => {
+                            root.pawnio-modal-open = false;
+                            root.download-pawnio();
+                        }
+                    }
+                    PillBtn {
+                        label: "GitHub автора ->";
+                        clicked => { root.open-pawnio-github(); }
+                    }
+                    PillBtn {
+                        label: "Отмена";
+                        clicked => { root.pawnio-modal-open = false; }
+                    }
+                }
+            }
+        }
+    }
+
+    // ===== МОДАЛЬНОЕ ОКНО: ПОДТВЕРЖДЕНИЕ ЗАГРУЗКИ LIBREHARDWAREMONITOR (С АВТОРСТВОМ) =====
+    if root.lhm-modal-open : Rectangle {
+        x: 0px; y: 0px; width: parent.width; height: parent.height;
+        background: #00000080;
+        TouchArea { clicked => { root.lhm-modal-open = false; } }
+
+        Card {
+            x: (parent.width - self.width) / 2;
+            y: (parent.height - self.height) / 2;
+            width: min(560px, parent.width - 60px);
+            background: Theme.modal-bg;
+            border-color: Theme.accent;
+            TouchArea {}
+
+            VerticalLayout {
+                padding: 18px;
+                spacing: 10px;
+                alignment: start;
+
+                HorizontalLayout {
+                    Text { text: "Мост датчиков LibreHardwareMonitor (WMI)"; color: Theme.text; font-size: 15.5px; font-weight: 700; vertical-alignment: center; }
+                    Rectangle { horizontal-stretch: 1; }
+                    MiniBtn { label: "X"; clicked => { root.lhm-modal-open = false; } }
+                }
+                Rectangle { height: 1px; background: Theme.border; }
+
+                Text {
+                    text: "SysPulse скачает официальный архив со стороннего GitHub-репозитория, распакует его и автоматически запустит в фоне (свёрнутым) для чтения температуры CPU (Tctl/Tdie), ваттметра и вентиляторов через PawnIO.";
+                    color: Theme.warning;
+                    font-size: 12.5px;
+                    wrap: word-wrap;
+                }
+                Text {
+                    text: "• Проект: LibreHardwareMonitor (open-source, лицензия MPL-2.0)\n• Авторы: LibreHardwareMonitor Team (все права принадлежат авторам)\n• Источник: https://github.com/LibreHardwareMonitor/LibreHardwareMonitor\n• Куда распакуется: %LOCALAPPDATA%\\SysPulse\\tools\\LibreHardwareMonitor\\";
+                    color: Theme.text;
+                    font-size: 12px;
+                    wrap: word-wrap;
+                }
+
+                HorizontalLayout {
+                    spacing: 8px;
+                    alignment: start;
+                    PillBtn {
+                        label: "Скачать, распаковать и запустить";
+                        primary: true;
+                        clicked => {
+                            root.lhm-modal-open = false;
+                            root.download-lhm();
+                        }
+                    }
+                    PillBtn {
+                        label: "GitHub авторов ->";
+                        clicked => { root.open-lhm-github(); }
+                    }
+                    PillBtn {
+                        label: "Отмена";
+                        clicked => { root.lhm-modal-open = false; }
+                    }
+                }
+            }
+        }
+    }
+
+    // ===== МОДАЛЬНОЕ ОКНО: ОТЧЁТ ДЛЯ ИИ =====
+    if root.ai-modal-open : Rectangle {
+        x: 0px; y: 0px; width: parent.width; height: parent.height;
+        background: #00000080;
+        TouchArea { clicked => { root.ai-modal-open = false; } }
+
+        Card {
+            x: (parent.width - self.width) / 2;
+            y: (parent.height - self.height) / 2;
+            width: min(860px, parent.width - 80px);
+            height: min(620px, parent.height - 80px);
+            background: Theme.modal-bg;
+            TouchArea {}
+
+            VerticalLayout {
+                padding: 18px; spacing: 10px;
+                HorizontalLayout {
+                    Text { text: "Export Report for AI Analysis"; color: Theme.text; font-size: 16px; font-weight: 700; vertical-alignment: center; }
+                    Rectangle { horizontal-stretch: 1; }
+                    MiniBtn { label: "X"; clicked => { root.ai-modal-open = false; } }
+                }
+                HorizontalLayout {
+                    spacing: 8px; alignment: start;
+                    PillBtn { label: "Markdown + Промпт"; selected: root.ai-format == 0; clicked => { root.ai-format = 0; root.regenerate-ai-report(); } }
+                    PillBtn { label: "Чистый Markdown"; selected: root.ai-format == 1; clicked => { root.ai-format = 1; root.regenerate-ai-report(); } }
+                    PillBtn { label: "JSON"; selected: root.ai-format == 2; clicked => { root.ai-format = 2; root.regenerate-ai-report(); } }
+                    Rectangle { horizontal-stretch: 1; }
+                    CheckBox { text: "Anonymize personal data (user, PC name, IPs)"; checked <=> root.ai-anonymize; toggled => { root.regenerate-ai-report(); } }
+                }
+                TextEdit { vertical-stretch: 1; read-only: true; text: root.ai-report-text; }
+                HorizontalLayout {
+                    spacing: 8px; alignment: start;
+                    PillBtn { label: "Copy to Clipboard"; primary: true; clicked => { root.copy-ai-clipboard(); } }
+                    PillBtn { label: "Save to File"; clicked => { root.save-ai-file(); } }
+                }
+            }
+        }
+    }
+}

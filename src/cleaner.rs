@@ -1,3 +1,6 @@
+// Модуль 1: Очистка и аудит кэша (адаптация CacheCleaner с нейтральными пресетами)
+// + Многопоточный поиск Топ-20 самых тяжёлых файлов и папок на диске (строго по нажатию кнопки).
+
 use crate::win32::is_reparse_point;
 use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
@@ -40,6 +43,7 @@ pub struct HeavyItem {
     pub is_dir: bool,
 }
 
+/// Форматирует размер в байтах в читаемый вид (КБ / МБ / ГБ)
 pub fn format_bytes(bytes: u64) -> String {
     const KB: f64 = 1024.0;
     const MB: f64 = KB * 1024.0;
@@ -56,6 +60,7 @@ pub fn format_bytes(bytes: u64) -> String {
     }
 }
 
+/// Формирует безопасный набор пресетов очистки Windows (без упоминания заблокированных сервисов)
 pub fn build_presets() -> Vec<CleanPreset> {
     let local = env::var("LOCALAPPDATA").map(PathBuf::from).unwrap_or_default();
     let roaming = env::var("APPDATA").map(PathBuf::from).unwrap_or_default();
@@ -161,6 +166,7 @@ pub fn build_presets() -> Vec<CleanPreset> {
     ]
 }
 
+/// Выполняет анализ (DryRun) или безопасную очистку (Clean) одного пресета с защитой от симлинков
 pub fn process_preset(
     preset: &CleanPreset,
     mode: CleanMode,
@@ -181,6 +187,7 @@ pub fn process_preset(
             continue;
         }
 
+        // follow_links(false) гарантирует, что программа не выйдет по симлинку в системные папки
         for entry in WalkDir::new(root).follow_links(false).into_iter().filter_map(|e| e.ok()) {
             if cancel.load(Ordering::Relaxed) {
                 break;
@@ -201,6 +208,7 @@ pub fn process_preset(
                 continue;
             }
 
+            // Проверка фильтра возраста файла (если задан)
             if min_age_hours > 0 {
                 if let Ok(modified) = meta.modified() {
                     if let Ok(age) = now.duration_since(modified) {
@@ -224,7 +232,7 @@ pub fn process_preset(
                         stats.bytes += size;
                     }
                     Err(_) => {
-
+                        // Занятые системой файлы безопасно пропускаются
                         stats.skipped += 1;
                     }
                 },
@@ -234,6 +242,8 @@ pub fn process_preset(
     stats
 }
 
+/// Многопоточный поиск Топ-20 самых тяжёлых файлов в указанной директории (например, профиль пользователя)
+/// Запускается СТРОГО по ручному нажатию кнопки пользователем.
 pub fn scan_top_heavy_files(root: &Path, limit: usize) -> Vec<HeavyItem> {
     let entries: Vec<PathBuf> = fs::read_dir(root)
         .ok()
@@ -256,7 +266,7 @@ pub fn scan_top_heavy_files(root: &Path, limit: usize) -> Vec<HeavyItem> {
                         return None;
                     }
                     let len = meta.len();
-
+                    // Игнорируем мелкие файлы до 10 МБ для экономии памяти
                     if len >= 10 * 1024 * 1024 {
                         Some(HeavyItem {
                             path: e.path().to_path_buf(),
@@ -275,4 +285,3 @@ pub fn scan_top_heavy_files(root: &Path, limit: usize) -> Vec<HeavyItem> {
     all_files.truncate(limit);
     all_files
 }
-

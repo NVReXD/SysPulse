@@ -1,3 +1,10 @@
+// Модуль учебного демонстрационного стенда (Demo Mode) для наглядной защиты проекта перед жюри.
+// Создаёт в изолированной папке `Demo_Stand` абсолютно безвредные синтетические артефакты:
+// 1. Тестовый PE32+ бинарный образец `demo_packed_sample.pebin` с секцией `UPX1` высокой энтропии Шеннона (~7.95 бит/байт);
+// 2. Учебный отчёт о сбое `Demo_CAD_Crash_Report.wer` в кодировке UTF-16LE;
+// 3. Два JSON-снимка «До» и «После» обслуживания для демонстрации Diff-сравнения;
+// 4. Учебную запись о мимикрии процесса `[ДЕМО] scvhost.exe` и пример износа АКБ ноутбука.
+
 use crate::ai_export::{SystemSnapshot, diff_snapshots};
 use crate::diagnostics::{BenchmarkResults, SystemDiagnostics, evaluate_intel_microcode};
 use crate::logs_crash::{LogSummary, inspect_crash_report};
@@ -16,9 +23,12 @@ pub struct DemoStandBundle {
     pub demo_masquerade: MasqueradeAlert,
 }
 
+/// Генерирует синтетический файл с валидным заголовком PE32+ (x86_64) и двумя секциями:
+/// `.text` (низкая энтропия ~4.5) и `UPX1` (псевдослучайный поток с энтропией Шеннона ~7.95 бит/байт).
+/// Файл не содержит исполняемого кода и полностью безопасен для антивирусов.
 pub fn build_synthetic_packed_pe_bytes() -> Vec<u8> {
     let pe_offset: usize = 0x80;
-    let opt_hdr_size: u16 = 240;
+    let opt_hdr_size: u16 = 240; // Стандартный размер Optional Header PE32+
     let num_sections: u16 = 2;
     let sec_table_off = pe_offset + 24 + opt_hdr_size as usize;
     let raw_sec1_off: usize = 0x280;
@@ -28,16 +38,18 @@ pub fn build_synthetic_packed_pe_bytes() -> Vec<u8> {
     let total_len = raw_sec2_off + raw_sec2_len;
 
     let mut buf = vec![0u8; total_len];
-
+    // DOS Header: 'MZ' + e_lfanew = 0x80
     buf[0] = b'M';
     buf[1] = b'Z';
     buf[60..64].copy_from_slice(&(pe_offset as u32).to_le_bytes());
 
+    // PE Signature + COFF Header (Machine = 0x8664 x64)
     buf[pe_offset..pe_offset + 4].copy_from_slice(b"PE\0\0");
     buf[pe_offset + 4..pe_offset + 6].copy_from_slice(&0x8664u16.to_le_bytes());
     buf[pe_offset + 6..pe_offset + 8].copy_from_slice(&num_sections.to_le_bytes());
     buf[pe_offset + 20..pe_offset + 22].copy_from_slice(&opt_hdr_size.to_le_bytes());
 
+    // Секция 1: `.text` (обычная структурная энтропия)
     buf[sec_table_off..sec_table_off + 5].copy_from_slice(b".text");
     buf[sec_table_off + 16..sec_table_off + 20].copy_from_slice(&(raw_sec1_len as u32).to_le_bytes());
     buf[sec_table_off + 20..sec_table_off + 24].copy_from_slice(&(raw_sec1_off as u32).to_le_bytes());
@@ -46,6 +58,7 @@ pub fn build_synthetic_packed_pe_bytes() -> Vec<u8> {
         buf[raw_sec1_off + i] = ((i * 7 + (i >> 3)) & 0x1F) as u8;
     }
 
+    // Секция 2: `UPX1` (равномерное распределение SplitMix64 -> энтропия ~7.95 бит/байт)
     let s2 = sec_table_off + 40;
     buf[s2..s2 + 4].copy_from_slice(b"UPX1");
     buf[s2 + 16..s2 + 20].copy_from_slice(&(raw_sec2_len as u32).to_le_bytes());
@@ -64,6 +77,7 @@ pub fn build_synthetic_packed_pe_bytes() -> Vec<u8> {
     buf
 }
 
+/// Разворачивает учебный демо-стенд в `base_dir/Demo_Stand` и возвращает готовые результаты анализа
 pub fn activate_demo_stand(
     base_dir: &Path,
     current_diag: &SystemDiagnostics,
@@ -72,6 +86,7 @@ pub fn activate_demo_stand(
     let demo_dir = base_dir.join("Demo_Stand");
     fs::create_dir_all(&demo_dir)?;
 
+    // 1. Синтетический упакованный PE-образец
     let pe_path = demo_dir.join("demo_packed_sample.pebin");
     let pe_bytes = build_synthetic_packed_pe_bytes();
     fs::write(&pe_path, &pe_bytes)?;
@@ -94,6 +109,7 @@ pub fn activate_demo_stand(
         pe_entropy: Some(pe_report),
     };
 
+    // 2. Синтетический отчёт WER в кодировке UTF-16LE (с BOM FF FE)
     let wer_path = demo_dir.join("Demo_CAD_Crash_Report.wer");
     let wer_text = "\
 Version=1\r\n\
@@ -117,6 +133,7 @@ Sig[6].Value=c0000005 (Access Violation)\r\n";
     fs::write(&wer_path, wer_utf16)?;
     let crash_summary = inspect_crash_report(&wer_path);
 
+    // 3. Два снимка «До» и «После» для демонстрации Diff-анализа
     let mut diag_before = current_diag.clone();
     diag_before.c_free_gb = 11.4;
     diag_before.microcode = evaluate_intel_microcode("Intel(R) Core(TM) i7-14700K [ДЕМО]", 0x123);
@@ -167,6 +184,7 @@ Sig[6].Value=c0000005 (Access Violation)\r\n";
     );
     let diff_lines = diff_snapshots(&snap_before, &snap_after);
 
+    // 4. Учебный пример мимикрии процесса (Дамерау — Левенштейн == 1: scvhost.exe вместо svchost.exe)
     let demo_masquerade = MasqueradeAlert {
         pid: 9420,
         process_name: "scvhost.exe [УЧЕБНЫЙ СТЕНД]".into(),
@@ -183,6 +201,7 @@ Sig[6].Value=c0000005 (Access Violation)\r\n";
     })
 }
 
+/// Удаляет временную папку учебного стенда при выходе из демо-режима
 pub fn cleanup_demo_stand(base_dir: &Path) {
     let demo_dir = base_dir.join("Demo_Stand");
     if demo_dir.exists() {
@@ -205,4 +224,3 @@ mod tests {
         assert!(rep.max_section_entropy > 7.5);
     }
 }
-

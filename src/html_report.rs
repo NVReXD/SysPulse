@@ -1,3 +1,8 @@
+// Генератор автономного инженерного HTML-паспорта ПК (100% офлайн, без внешних CDN и скриптов).
+// Включает встроенную SVG-инфографику (кольцевая диаграмма здоровья, индикаторы ОЗУ и диска C:),
+// таблицы оборудования, микрокода, бенчмарков, аудита безопасности, детектора маскировки процессов и крашей,
+// а также CSS-правила `@media print` для чистой печати в PDF.
+
 use crate::ai_export::{SystemSnapshot, anonymize_text};
 use std::env;
 use std::fs;
@@ -10,6 +15,7 @@ fn esc(s: &str) -> String {
         .replace('"', "&quot;")
 }
 
+/// Генерирует полный самодостаточный HTML5-документ инженерного паспорта системы
 pub fn build_html_passport(s: &SystemSnapshot, anonymize: bool) -> String {
     let score = s.health_score.min(100);
     let (score_color, score_word) = if score >= 85 {
@@ -20,6 +26,7 @@ pub fn build_html_passport(s: &SystemSnapshot, anonymize: bool) -> String {
         ("#f87171", "Критично")
     };
 
+    // Длина окружности SVG при радиусе r = 52: C = 2 * pi * 52 ≈ 326.73
     let circ = 326.73_f64;
     let dash = circ * (score as f64 / 100.0);
 
@@ -383,6 +390,7 @@ pub fn build_html_passport(s: &SystemSnapshot, anonymize: bool) -> String {
     }
 }
 
+/// Сохраняет автономный HTML-паспорт в указанную папку и возвращает путь к файлу
 pub fn save_html_passport(dir: &Path, snap: &SystemSnapshot, anonymize: bool) -> Option<PathBuf> {
     let fname = format!(
         "SysPulse_Passport_{}.html",
@@ -429,4 +437,3 @@ mod tests {
         assert!(html.contains("92%"));
     }
 }
-
