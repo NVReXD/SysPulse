@@ -1616,7 +1616,7 @@ impl SysPulseApp {
                                     ui.spacing_mut().item_spacing.x = 6.0;
                                     status_pill(ui, "LIVE TELEMETRY", p.success, live_on);
                                     status_pill(ui, "RUST NATIVE", p.accent, false);
-                                    status_pill(ui, "STABLE v1.0", p.text_dim, false);
+                                    status_pill(ui, "v1.1.0", p.text_dim, false);
                                 });
                             }
                         });
@@ -1633,7 +1633,7 @@ impl SysPulseApp {
                                 ui.spacing_mut().item_spacing.x = 6.0;
                                 status_pill(ui, "LIVE TELEMETRY", p.success, live_on);
                                 status_pill(ui, "RUST NATIVE", p.accent, false);
-                                status_pill(ui, "STABLE v1.0", p.text_dim, false);
+                                status_pill(ui, "v1.1.0", p.text_dim, false);
                             });
                         }
                         ui.add_space(6.0);

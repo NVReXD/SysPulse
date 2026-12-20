@@ -1382,7 +1382,7 @@ pub fn draw_brand_header(ui: &mut egui::Ui, is_portable: bool, subtitle: &str) {
                 );
                 ui.label(job);
 
-                let badge_txt = if is_portable { "PORTABLE" } else { "v1.0" };
+                let badge_txt = if is_portable { "PORTABLE" } else { "v1.1" };
                 let badge_col = if is_portable { p.warning } else { p.accent };
                 Frame::NONE
                     .fill(Color32::from_rgba_unmultiplied(badge_col.r(), badge_col.g(), badge_col.b(), 36))
