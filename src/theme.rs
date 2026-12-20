@@ -561,9 +561,9 @@ pub fn card_frame(_mode: ThemeMode) -> Frame {
     let shadow = if is_glass() {
         Shadow::NONE
     } else if DARK.load(Ordering::Relaxed) {
-        Shadow { offset: [0, 4], blur: 18, spread: 0, color: Color32::from_black_alpha(60) }
+        Shadow { offset: [0, 2], blur: 8, spread: 0, color: Color32::from_black_alpha(45) }
     } else {
-        Shadow { offset: [0, 4], blur: 16, spread: 0, color: Color32::from_black_alpha(18) }
+        Shadow { offset: [0, 2], blur: 8, spread: 0, color: Color32::from_black_alpha(14) }
     };
     Frame::NONE
         .fill(p.surface)

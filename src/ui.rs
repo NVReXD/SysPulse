@@ -301,6 +301,10 @@ pub struct SysPulseApp {
     sidebar_grp_other: bool,
     tab_switch_at: Option<Instant>,
     tab_fade_from: Option<MainTab>,
+    main_scroll_cur: f32,
+    main_scroll_target: f32,
+    main_scroll_max: f32,
+    main_scroll_tab: MainTab,
 }
 
 fn truncate_middle(s: &str, max_chars: usize) -> String {
@@ -459,6 +463,10 @@ impl SysPulseApp {
             sidebar_grp_other: false,
             tab_switch_at: None,
             tab_fade_from: None,
+            main_scroll_cur: 0.0,
+            main_scroll_target: 0.0,
+            main_scroll_max: 0.0,
+            main_scroll_tab: MainTab::Diagnostics,
         };
 
         app.apply_visual_settings(&cc.egui_ctx);
@@ -3706,8 +3714,7 @@ impl SysPulseApp {
                         "Displays app name, executable (.exe), and launch path.",
                     ));
                     ui.add_space(6.0);
-                    ScrollArea::vertical().max_height(380.0).show(ui, |ui| {
-                        for entry in &self.sec.startup_entries {
+                    for entry in &self.sec.startup_entries {
                             let scope_label = if entry.scope == "HKCU" {
                                 tr(lang, "Пользователь", "Current User")
                             } else {
@@ -3786,7 +3793,6 @@ impl SysPulseApp {
                                 });
                             ui.add_space(4.0);
                         }
-                    });
                 });
             }
             SecuritySubTab::NetworkHosts => {
@@ -6278,7 +6284,53 @@ impl eframe::App for SysPulseApp {
                     ui.multiply_opacity(opacity);
                 }
 
-                ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| match display_tab {
+                if self.main_scroll_tab != display_tab {
+                    self.main_scroll_tab = display_tab;
+                    self.main_scroll_cur = 0.0;
+                    self.main_scroll_target = 0.0;
+                    self.main_scroll_max = 0.0;
+                }
+
+                let modal_open = self.show_settings
+                    || self.show_ai_modal
+                    || self.proc_props_pid.is_some()
+                    || self.confirm_dialog.is_some()
+                    || !self.settings.animations_prompted;
+                let has_inner_table = matches!(display_tab, MainTab::Processes | MainTab::Network);
+                let use_smooth = animations_enabled() && !modal_open && !has_inner_table;
+
+                let panel_rect = ui.max_rect();
+                let mut wheel_moved = false;
+                if use_smooth {
+                    let (hover_in, raw_dy, dt) = ctx.input(|i| {
+                        let hov = i.pointer.hover_pos().map(|p| panel_rect.contains(p)).unwrap_or(false);
+                        (hov, i.raw_scroll_delta.y, i.stable_dt.clamp(0.001, 0.05))
+                    });
+                    if hover_in && raw_dy.abs() > 0.01 {
+                        self.main_scroll_target =
+                            (self.main_scroll_target - raw_dy * 1.45).clamp(0.0, self.main_scroll_max.max(0.0));
+                        wheel_moved = true;
+                    }
+                    let diff = self.main_scroll_target - self.main_scroll_cur;
+                    if diff.abs() > 0.35 {
+                        let k = 1.0 - (-15.0 * dt).exp();
+                        self.main_scroll_cur += diff * k;
+                        ctx.request_repaint();
+                    } else {
+                        self.main_scroll_cur = self.main_scroll_target;
+                    }
+                }
+
+                let mut sa = ScrollArea::vertical()
+                    .id_salt(("main_tab_scroll", display_tab as u8))
+                    .auto_shrink([false, false]);
+                if use_smooth {
+                    sa = sa
+                        .vertical_scroll_offset(self.main_scroll_cur)
+                        .wheel_scroll_multiplier(egui::vec2(1.0, 0.0));
+                }
+
+                let sa_out = sa.show(ui, |ui| match display_tab {
                     MainTab::Cleaner => self.render_cleaner_tab(ui),
                     MainTab::Diagnostics => self.render_diagnostics_tab(ui),
                     MainTab::Recovery => self.render_recovery_tab(ui),
@@ -6288,6 +6340,17 @@ impl eframe::App for SysPulseApp {
                     MainTab::Processes => self.render_processes_tab(ui),
                     MainTab::PrivateHardware => self.render_private_hardware_tab(ui),
                 });
+
+                if use_smooth {
+                    let new_max = (sa_out.content_size.y - sa_out.inner_rect.height()).max(0.0);
+                    self.main_scroll_max = new_max;
+                    self.main_scroll_target = self.main_scroll_target.clamp(0.0, new_max);
+
+                    if !wheel_moved && (sa_out.state.offset.y - self.main_scroll_cur).abs() > 1.0 {
+                        self.main_scroll_cur = sa_out.state.offset.y;
+                        self.main_scroll_target = sa_out.state.offset.y;
+                    }
+                }
             });
 
         self.render_settings_window(ctx);
