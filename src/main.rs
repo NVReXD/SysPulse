@@ -52,6 +52,11 @@ fn main() -> eframe::Result<()> {
         .windows(2)
         .find(|w| w[0] == "--check-lock")
         .map(|w| PathBuf::from(&w[1]));
+    let initial_tab = args
+        .windows(2)
+        .find(|w| w[0] == "--tab")
+        .map(|w| w[1].clone());
+    let open_settings = args.iter().any(|a| a == "--open-settings");
 
     let init_settings = settings_svc.load();
     let options = eframe::NativeOptions {
@@ -62,14 +67,21 @@ fn main() -> eframe::Result<()> {
             .with_inner_size([1240.0, 780.0])
             .with_min_inner_size([960.0, 600.0])
 
-            .with_transparent(true),
+            .with_transparent(init_settings.liquid_glass),
         ..Default::default()
     };
 
     eframe::run_native(
         "SysPulse",
         options,
-        Box::new(move |cc| Ok(Box::new(ui::SysPulseApp::new(cc, initial_lock_check)))),
+        Box::new(move |cc| {
+            Ok(Box::new(ui::SysPulseApp::new(
+                cc,
+                initial_lock_check,
+                initial_tab,
+                open_settings,
+            )))
+        }),
     )
 }
 

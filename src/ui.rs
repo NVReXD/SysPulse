@@ -76,6 +76,33 @@ enum MainTab {
     Processes,
 }
 
+impl MainTab {
+    fn as_cli_id(self) -> &'static str {
+        match self {
+            MainTab::Diagnostics => "diagnostics",
+            MainTab::Processes => "processes",
+            MainTab::Cleaner => "cleaner",
+            MainTab::Recovery => "recovery",
+            MainTab::LogsCrash => "logs",
+            MainTab::Security => "security",
+            MainTab::Network => "network",
+        }
+    }
+
+    fn from_cli_id(s: &str) -> Option<Self> {
+        match s {
+            "diagnostics" => Some(MainTab::Diagnostics),
+            "processes" => Some(MainTab::Processes),
+            "cleaner" => Some(MainTab::Cleaner),
+            "recovery" => Some(MainTab::Recovery),
+            "logs" => Some(MainTab::LogsCrash),
+            "security" => Some(MainTab::Security),
+            "network" => Some(MainTab::Network),
+            _ => None,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum SecuritySubTab {
     Shield,
@@ -307,7 +334,12 @@ fn truncate_middle(s: &str, max_chars: usize) -> String {
 }
 
 impl SysPulseApp {
-    pub fn new(cc: &eframe::CreationContext<'_>, initial_lock_check: Option<PathBuf>) -> Self {
+    pub fn new(
+        cc: &eframe::CreationContext<'_>,
+        initial_lock_check: Option<PathBuf>,
+        initial_tab: Option<String>,
+        open_settings: bool,
+    ) -> Self {
         let settings_svc = SettingsService::new();
         let settings = settings_svc.load();
         let custom_themes_list = load_custom_themes(&settings_svc.themes_dir());
@@ -335,7 +367,14 @@ impl SysPulseApp {
             settings_svc,
             settings,
             is_admin: is_running_as_admin(),
-            active_tab: if initial_lock_check.is_some() { MainTab::Cleaner } else { MainTab::Diagnostics },
+            active_tab: if initial_lock_check.is_some() {
+                MainTab::Cleaner
+            } else {
+                initial_tab
+                    .as_deref()
+                    .and_then(MainTab::from_cli_id)
+                    .unwrap_or(MainTab::Diagnostics)
+            },
             sec_subtab: SecuritySubTab::Shield,
             net_subtab: NetSubTab::Sockets,
             bg_tx,
@@ -405,7 +444,7 @@ impl SysPulseApp {
             startup_frame_sync_at: Some(Instant::now() + Duration::from_millis(350)),
             last_window_rect: None,
             backdrop_ok: false,
-            show_settings: false,
+            show_settings: open_settings,
             show_ai_modal: false,
             ai_format: AiExportFormat::MarkdownPrompt,
             ai_preview: String::new(),
@@ -1850,11 +1889,22 @@ impl SysPulseApp {
                     "Liquid Glass",
                     Some(tr(
                         lang,
-                        "Полупрозрачные стеклянные панели с системным размытием фона Windows 11",
-                        "Translucent glass panels with Windows 11 Acrylic backdrop blur",
+                        "Полупрозрачные стеклянные панели с размытием Windows 11 (окно мгновенно пересоздаётся с сохранением вкладки)",
+                        "Translucent glass panels with Windows 11 Acrylic blur (seamlessly reloads window keeping current tab)",
                     )),
                     |ui| {
                         if toggle_switch(ui, &mut self.settings.liquid_glass).changed() {
+
+                            self.settings_svc.save(&self.settings);
+                            if let Ok(exe) = std::env::current_exe() {
+                                if std::process::Command::new(exe)
+                                    .args(["--tab", self.active_tab.as_cli_id(), "--open-settings"])
+                                    .spawn()
+                                    .is_ok()
+                                {
+                                    std::process::exit(0);
+                                }
+                            }
                             visuals_changed = true;
                         }
                     },
