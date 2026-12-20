@@ -13,6 +13,10 @@ use crate::diagnostics::{
     run_scheduler_jitter_benchmark, run_ssd_benchmark, sample_gpu_and_thermal,
 };
 use crate::html_report::save_html_passport;
+use crate::hw_inventory::{
+    PrivateHardwareInventory, collect_private_hardware_inventory, format_private_inventory_text,
+    mask_sensitive,
+};
 use crate::i18n::{Lang, tr};
 use crate::logger;
 use crate::logs_crash::{
@@ -74,6 +78,7 @@ enum MainTab {
     Security,
     Network,
     Processes,
+    PrivateHardware,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -158,6 +163,7 @@ enum BgMsg {
         exe_path: String,
         info: FileCheckResult,
     },
+    PrivateHwDone(PrivateHardwareInventory),
     FileCheckDone(Result<FileCheckResult, String>),
     WarningVtDone {
         idx: usize,
@@ -289,6 +295,9 @@ pub struct SysPulseApp {
     proc_suspended_pids: HashSet<u32>,
     script_heur_input: String,
     script_heur_report: Option<ScriptHeuristicReport>,
+    priv_hw: Option<PrivateHardwareInventory>,
+    priv_hw_busy: bool,
+    priv_hw_mask: bool,
     sidebar_grp_other: bool,
     tab_switch_at: Option<Instant>,
     tab_fade_from: Option<MainTab>,
@@ -444,6 +453,9 @@ impl SysPulseApp {
             proc_suspended_pids: HashSet::new(),
             script_heur_input: String::new(),
             script_heur_report: None,
+            priv_hw: None,
+            priv_hw_busy: false,
+            priv_hw_mask: false,
             sidebar_grp_other: false,
             tab_switch_at: None,
             tab_fade_from: None,
@@ -670,6 +682,10 @@ impl SysPulseApp {
                 BgMsg::ProcHashDone { exe_path, info } => {
                     self.proc_hash_cache.insert(exe_path, info);
                 }
+                BgMsg::PrivateHwDone(inv) => {
+                    self.priv_hw_busy = false;
+                    self.priv_hw = Some(inv);
+                }
                 BgMsg::FileCheckDone(res) => match res {
                     Ok(r) => {
                         logger::log_action("SECURITY", &format!("Проверка файла '{}': SHA256={} | {}", r.file_name, r.sha256, r.signature_status));
@@ -848,6 +864,15 @@ impl SysPulseApp {
                     lang,
                     "Диспетчер задач (CPU / RAM), заморозка, приоритет и VirusTotal",
                     "Task manager (CPU / RAM), suspend, priority and VirusTotal",
+                ),
+            ),
+            MainTab::PrivateHardware => (
+                icons::SHIELD,
+                tr(lang, "Железо (Private)", "Hardware (Private)"),
+                tr(
+                    lang,
+                    "Глубокая аппаратная инвентаризация с серийниками (Local-Only, никогда не уходит в отчёты)",
+                    "Deep local-only hardware inventory with serial numbers (never exported to AI/HTML/JSON)",
                 ),
             ),
         }
@@ -1138,7 +1163,7 @@ impl SysPulseApp {
                         }
 
                         if t > 0.01 {
-                            let full_h = 46.0_f32;
+                            let full_h = 72.0_f32;
                             let cur_h = full_h * t;
                             let start_pos = ui.cursor().min;
                             let clip = egui::Rect::from_min_size(
@@ -1147,17 +1172,23 @@ impl SysPulseApp {
                             );
                             ui.scope_builder(egui::UiBuilder::new().max_rect(clip), |ui| {
                                 ui.set_clip_rect(clip.intersect(ui.clip_rect()));
-                                ui.multiply_opacity(t * 0.85);
+                                ui.multiply_opacity(t);
                                 ui.add_space(4.0);
+                                let was_priv = self.active_tab == MainTab::PrivateHardware;
+                                draw_tab(self, ui, MainTab::PrivateHardware);
+                                if !was_priv && self.active_tab == MainTab::PrivateHardware && self.priv_hw.is_none() && !self.priv_hw_busy {
+                                    self.trigger_private_hw_scan();
+                                }
+                                ui.add_space(2.0);
                                 ui.indent(egui::Id::new("sidebar_other_indent"), |ui| {
                                     ui.add(
                                         egui::Label::new(
                                             RichText::new(tr(
                                                 lang,
-                                                "Плагины, Твики и будущие модули",
-                                                "Plugins, Tweaks & future modules",
+                                                "Плагины и твики (скоро)",
+                                                "Plugins & tweaks (soon)",
                                             ))
-                                            .size(11.5)
+                                            .size(11.0)
                                             .color(p.text_dim),
                                         )
                                         .wrap(),
@@ -1443,6 +1474,29 @@ impl SysPulseApp {
                             }
                         }
                     }
+
+                    ui.menu_button(
+                        RichText::new(tr(lang, "Прочее ▾", "More ▾"))
+                            .size(13.5)
+                            .strong()
+                            .color(if self.active_tab == MainTab::PrivateHardware { p.accent } else { p.text_dim }),
+                        |ui| {
+                            if ui
+                                .button(with_icon(icons::SHIELD, tr(lang, "Железо (Private)", "Hardware (Private)")))
+                                .clicked()
+                            {
+                                if self.active_tab != MainTab::PrivateHardware {
+                                    self.tab_fade_from = Some(self.active_tab);
+                                    self.active_tab = MainTab::PrivateHardware;
+                                    self.tab_switch_at = Some(Instant::now());
+                                }
+                                if self.priv_hw.is_none() && !self.priv_hw_busy {
+                                    self.trigger_private_hw_scan();
+                                }
+                                ui.close();
+                            }
+                        },
+                    );
 
                     ui.separator();
 
@@ -5185,6 +5239,291 @@ impl SysPulseApp {
         }
     }
 
+    fn trigger_private_hw_scan(&mut self) {
+        if self.priv_hw_busy {
+            return;
+        }
+        self.priv_hw_busy = true;
+        let tx = self.bg_tx.clone();
+        thread::spawn(move || {
+            let inv = collect_private_hardware_inventory();
+            let _ = tx.send(BgMsg::PrivateHwDone(inv));
+        });
+    }
+
+    fn render_private_hardware_tab(&mut self, ui: &mut egui::Ui) {
+        let lang = self.settings.lang;
+        let mode = self.settings.theme;
+        let p = palette();
+
+        if self.priv_hw.is_none() && !self.priv_hw_busy {
+            self.trigger_private_hw_scan();
+        }
+
+        card_frame(mode).show(ui, |ui| {
+            ui.horizontal_wrapped(|ui| {
+                status_pill(ui, "LOCAL-ONLY", p.warning, true);
+                ui.label(
+                    RichText::new(tr(
+                        lang,
+                        "Приватная вкладка: серийные номера, UUID и MAC-адреса НИКОГДА не попадают в «Отчёт для ИИ», HTML-паспорт, JSON-снимки или логи.",
+                        "Private Local-Only view: serial numbers, UUIDs and MAC addresses are NEVER exported to AI Report, HTML Passport, JSON snapshots or logs.",
+                    ))
+                    .size(12.5)
+                    .color(p.text_dim),
+                );
+            });
+            ui.add_space(8.0);
+            ui.horizontal_wrapped(|ui| {
+                let btn_lbl = if self.priv_hw_busy {
+                    tr(lang, "Сканирование SMBIOS / WMI...", "Scanning SMBIOS / WMI...").to_string()
+                } else {
+                    with_icon(icons::REFRESH, tr(lang, "Обновить инвентаризацию", "Refresh Inventory"))
+                };
+                if ui.add_enabled(!self.priv_hw_busy, egui::Button::new(btn_lbl)).clicked() {
+                    self.trigger_private_hw_scan();
+                }
+                if chip(
+                    ui,
+                    tr(lang, "Скрыть серийники (для демо)", "Mask Serials (Demo)"),
+                    self.priv_hw_mask,
+                )
+                .clicked()
+                {
+                    self.priv_hw_mask = !self.priv_hw_mask;
+                }
+                let mut copied_toast = false;
+                if let Some(inv) = &self.priv_hw {
+                    if ui.button(with_icon(icons::COPY, tr(lang, "Копировать локально", "Copy Locally"))).clicked() {
+                        let txt = format_private_inventory_text(inv, self.priv_hw_mask);
+                        ui.ctx().copy_text(txt);
+                        copied_toast = true;
+                    }
+                    ui.small(format!(" | {}: {}", tr(lang, "Снимок", "Captured"), inv.collected_at));
+                }
+                if copied_toast {
+                    self.set_toast(tr(
+                        lang,
+                        "Приватная спецификация скопирована в буфер обмена.",
+                        "Private hardware inventory copied to clipboard.",
+                    ));
+                }
+            });
+        });
+
+        ui.add_space(8.0);
+
+        let Some(inv) = self.priv_hw.as_ref() else {
+            card_frame(mode).show(ui, |ui| {
+                ui.label(RichText::new(tr(lang, "Сбор полных сведений SMBIOS / WMI / EDID...", "Collecting SMBIOS / WMI / EDID data...")).color(p.text_dim));
+            });
+            return;
+        };
+
+        let hide = self.priv_hw_mask;
+
+        card_frame(mode).show(ui, |ui| {
+            ui.heading(tr(lang, "Система, SMBIOS, Материнская плата и BIOS", "System, SMBIOS, Motherboard & BIOS"));
+            ui.add_space(4.0);
+            egui::Grid::new("priv_hw_sys_grid")
+                .num_columns(2)
+                .spacing([18.0, 5.0])
+                .show(ui, |ui| {
+                    ui.label(RichText::new(tr(lang, "Система", "System")).color(p.text_dim));
+                    ui.label(RichText::new(format!("{} {}", inv.system_vendor, inv.system_product)).strong().color(p.text));
+                    ui.end_row();
+
+                    ui.label(RichText::new("SMBIOS UUID").color(p.text_dim));
+                    ui.add(egui::Label::new(RichText::new(mask_sensitive(&inv.smbios_uuid, hide)).monospace().color(p.accent)).selectable(true));
+                    ui.end_row();
+
+                    ui.label(RichText::new(tr(lang, "Материнская плата", "Motherboard")).color(p.text_dim));
+                    ui.label(RichText::new(format!("{} {}", inv.board_vendor, inv.board_product)).strong().color(p.text));
+                    ui.end_row();
+
+                    ui.label(RichText::new(tr(lang, "Серийный номер платы", "Board S/N")).color(p.text_dim));
+                    ui.add(egui::Label::new(RichText::new(mask_sensitive(&inv.board_serial, hide)).monospace().color(p.text)).selectable(true));
+                    ui.end_row();
+
+                    ui.label(RichText::new("BIOS").color(p.text_dim));
+                    ui.label(RichText::new(format!("{} {} ({})", inv.bios_vendor, inv.bios_version, inv.bios_date)).color(p.text));
+                    ui.end_row();
+
+                    ui.label(RichText::new("BIOS S/N").color(p.text_dim));
+                    ui.add(egui::Label::new(RichText::new(mask_sensitive(&inv.bios_serial, hide)).monospace().color(p.text)).selectable(true));
+                    ui.end_row();
+
+                    ui.label(RichText::new("CPU").color(p.text_dim));
+                    ui.label(RichText::new(format!("{}  ({} | {})", inv.cpu_name, inv.cpu_cores_threads, inv.cpu_l2_l3)).strong().color(p.text));
+                    ui.end_row();
+
+                    ui.label(RichText::new(tr(lang, "Сокет / ProcessorId", "Socket / ProcessorId")).color(p.text_dim));
+                    ui.add(
+                        egui::Label::new(
+                            RichText::new(format!("{}  |  {}", inv.cpu_socket, mask_sensitive(&inv.cpu_id, hide)))
+                                .monospace()
+                                .color(p.text),
+                        )
+                        .selectable(true),
+                    );
+                    ui.end_row();
+                });
+        });
+
+        ui.add_space(8.0);
+
+        card_frame(mode).show(ui, |ui| {
+            ui.heading(format!(
+                "{} ({})",
+                tr(lang, "Модули оперативной памяти (RAM)", "Memory Modules (RAM)"),
+                inv.ram_sticks.len()
+            ));
+            ui.add_space(4.0);
+            if inv.ram_sticks.is_empty() {
+                ui.label(RichText::new("Нет данных WMI по планкам ОЗУ.").color(p.text_dim));
+            } else {
+                for pair in inv.ram_sticks.chunks(2) {
+                    let cols_n = pair.len().max(1);
+                    ui.columns(cols_n, |cols| {
+                        for (idx, r) in pair.iter().enumerate() {
+                            bento_subcard_frame().show(&mut cols[idx], |ui| {
+                                ui.with_layout(egui::Layout::top_down(egui::Align::Min), |ui| {
+                                    ui.set_width(ui.available_width());
+                                    ui.horizontal_wrapped(|ui| {
+                                        ui.strong(format!("[{}] {:.0} ГБ", r.slot, r.capacity_gb));
+                                        ui.label(RichText::new(format!("{} {}", r.manufacturer, r.part_number)).color(p.accent));
+                                    });
+                                    ui.label(
+                                        RichText::new(format!(
+                                            "{} МГц (раб. {} МГц, {} мВ)",
+                                            r.speed_mhz, r.configured_mhz, r.voltage_mv
+                                        ))
+                                        .size(12.0)
+                                        .color(p.text_dim),
+                                    );
+                                    ui.add(
+                                        egui::Label::new(
+                                            RichText::new(format!("S/N: {}", mask_sensitive(&r.serial, hide)))
+                                                .monospace()
+                                                .size(12.0)
+                                                .color(p.text),
+                                        )
+                                        .selectable(true),
+                                    );
+                                });
+                            });
+                        }
+                    });
+                    ui.add_space(4.0);
+                }
+            }
+        });
+
+        ui.add_space(8.0);
+
+        ui.columns(2, |cols| {
+
+            cols[0].with_layout(egui::Layout::top_down(egui::Align::Min), |ui| {
+                card_frame(mode).show(ui, |ui| {
+                    ui.with_layout(egui::Layout::top_down(egui::Align::Min), |ui| {
+                        ui.set_width(ui.available_width());
+                        ui.heading(format!("{} ({})", tr(lang, "Накопители", "Storage Drives"), inv.disks.len()));
+                        ui.add_space(4.0);
+                        for d in &inv.disks {
+                            bento_subcard_frame().show(ui, |ui| {
+                                ui.with_layout(egui::Layout::top_down(egui::Align::Min), |ui| {
+                                    ui.set_width(ui.available_width());
+                                    ui.strong(format!("{} ({:.0} ГБ)", d.model, d.size_gb));
+                                    ui.label(RichText::new(format!("{} | FW: {}", d.interface_type, d.firmware)).size(12.0).color(p.text_dim));
+                                    ui.add(
+                                        egui::Label::new(
+                                            RichText::new(format!("S/N: {}", mask_sensitive(&d.serial, hide)))
+                                                .monospace()
+                                                .size(12.0)
+                                                .color(p.accent),
+                                        )
+                                        .selectable(true),
+                                    );
+                                });
+                            });
+                            ui.add_space(4.0);
+                        }
+                    });
+                });
+
+                ui.add_space(8.0);
+
+                card_frame(mode).show(ui, |ui| {
+                    ui.with_layout(egui::Layout::top_down(egui::Align::Min), |ui| {
+                        ui.set_width(ui.available_width());
+                        ui.heading(format!(
+                            "{} ({})",
+                            tr(lang, "Сетевые адаптеры (MAC)", "Physical Network Adapters (MAC)"),
+                            inv.nics.len()
+                        ));
+                        ui.add_space(4.0);
+                        for n in &inv.nics {
+                            bento_subcard_frame().show(ui, |ui| {
+                                ui.with_layout(egui::Layout::top_down(egui::Align::Min), |ui| {
+                                    ui.set_width(ui.available_width());
+                                    ui.strong(&n.name);
+                                    ui.horizontal_wrapped(|ui| {
+                                        ui.add(
+                                            egui::Label::new(
+                                                RichText::new(format!("MAC: {}", mask_sensitive(&n.mac, hide)))
+                                                    .monospace()
+                                                    .size(12.0)
+                                                    .color(p.accent),
+                                            )
+                                            .selectable(true),
+                                        );
+                                        if n.speed_mbps > 0 {
+                                            ui.label(RichText::new(format!("({} Мбит/с)", n.speed_mbps)).size(12.0).color(p.text_dim));
+                                        }
+                                    });
+                                });
+                            });
+                            ui.add_space(4.0);
+                        }
+                    });
+                });
+            });
+
+            cols[1].with_layout(egui::Layout::top_down(egui::Align::Min), |ui| {
+                card_frame(mode).show(ui, |ui| {
+                    ui.with_layout(egui::Layout::top_down(egui::Align::Min), |ui| {
+                        ui.set_width(ui.available_width());
+                        ui.heading(format!("{} ({})", tr(lang, "Мониторы (EDID)", "Monitors (EDID)"), inv.monitors.len()));
+                        ui.add_space(4.0);
+                        if inv.monitors.is_empty() {
+                            ui.label(RichText::new("EDID мониторов не обнаружен.").color(p.text_dim));
+                        } else {
+                            for m in &inv.monitors {
+                                bento_subcard_frame().show(ui, |ui| {
+                                    ui.with_layout(egui::Layout::top_down(egui::Align::Min), |ui| {
+                                        ui.set_width(ui.available_width());
+                                        ui.strong(format!("{} {}", m.manufacturer, m.model));
+                                        ui.label(RichText::new(format!("{}: {}", tr(lang, "Год выпуска", "Year"), m.year)).size(12.0).color(p.text_dim));
+                                        ui.add(
+                                            egui::Label::new(
+                                                RichText::new(format!("S/N: {}", mask_sensitive(&m.serial, hide)))
+                                                    .monospace()
+                                                    .size(12.0)
+                                                    .color(p.accent),
+                                            )
+                                            .selectable(true),
+                                        );
+                                    });
+                                });
+                                ui.add_space(4.0);
+                            }
+                        }
+                    });
+                });
+            });
+        });
+    }
+
     fn render_process_properties_modal(&mut self, ctx: &egui::Context) {
         let Some(pid) = self.proc_props_pid else {
             return;
@@ -5947,6 +6286,7 @@ impl eframe::App for SysPulseApp {
                     MainTab::Security => self.render_security_tab(ui),
                     MainTab::Network => self.render_network_tab(ui),
                     MainTab::Processes => self.render_processes_tab(ui),
+                    MainTab::PrivateHardware => self.render_private_hardware_tab(ui),
                 });
             });
 

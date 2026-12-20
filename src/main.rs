@@ -5,6 +5,7 @@ mod cleaner;
 mod demo_stand;
 mod diagnostics;
 mod html_report;
+mod hw_inventory;
 mod i18n;
 mod logger;
 mod logs_crash;

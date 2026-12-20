@@ -897,14 +897,9 @@ pub fn draw_bg_grid(painter: &egui::Painter, rect: egui::Rect) {
     let dark = DARK.load(Ordering::Relaxed);
     let step = 40.0_f32;
     let line_col = if dark {
-        Color32::from_rgba_unmultiplied(p.accent.r(), p.accent.g(), p.accent.b(), 14)
+        Color32::from_rgba_unmultiplied(p.accent.r(), p.accent.g(), p.accent.b(), 15)
     } else {
-        Color32::from_rgba_unmultiplied(p.accent.r(), p.accent.g(), p.accent.b(), 18)
-    };
-    let dot_col = if dark {
-        Color32::from_rgba_unmultiplied(p.accent.r(), p.accent.g(), p.accent.b(), 30)
-    } else {
-        Color32::from_rgba_unmultiplied(p.accent.r(), p.accent.g(), p.accent.b(), 34)
+        Color32::from_rgba_unmultiplied(p.accent.r(), p.accent.g(), p.accent.b(), 19)
     };
     let stroke = Stroke::new(1.0_f32, line_col);
 
@@ -918,17 +913,6 @@ pub fn draw_bg_grid(painter: &egui::Painter, rect: egui::Rect) {
     while y < rect.bottom() {
         painter.line_segment([egui::pos2(rect.left(), y), egui::pos2(rect.right(), y)], stroke);
         y += step;
-    }
-
-    let major = step * 2.0;
-    let mut mx = rect.left() + (major - (rect.left().rem_euclid(major)));
-    while mx < rect.right() {
-        let mut my = rect.top() + (major - (rect.top().rem_euclid(major)));
-        while my < rect.bottom() {
-            painter.circle_filled(egui::pos2(mx, my), 1.3, dot_col);
-            my += major;
-        }
-        mx += major;
     }
 }
 
