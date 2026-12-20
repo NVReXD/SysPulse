@@ -31,12 +31,28 @@ impl Default for AccentPreset {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum NavLayout {
+    Sidebar,
+    TopBar,
+}
+
+impl Default for NavLayout {
+    fn default() -> Self {
+        NavLayout::Sidebar
+    }
+}
+
 fn default_ui_scale() -> f32 {
     1.0
 }
 
 fn default_true() -> bool {
     true
+}
+
+fn default_glass_strength() -> f32 {
+    0.65
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -53,6 +69,9 @@ pub struct AppSettings {
     pub ui_scale: f32,
     #[serde(default)]
     pub liquid_glass: bool,
+
+    #[serde(default = "default_glass_strength")]
+    pub glass_strength: f32,
     #[serde(default)]
     pub accent: AccentPreset,
     #[serde(default)]
@@ -64,6 +83,10 @@ pub struct AppSettings {
     pub animations_enabled: bool,
     #[serde(default)]
     pub animations_prompted: bool,
+    #[serde(default)]
+    pub nav_layout: NavLayout,
+    #[serde(default = "default_true")]
+    pub bg_grid: bool,
 }
 
 impl Default for AppSettings {
@@ -86,11 +109,14 @@ impl Default for AppSettings {
             vt_api_key: String::new(),
             ui_scale: 1.0,
             liquid_glass: false,
+            glass_strength: 0.65,
             accent: AccentPreset::Indigo,
             custom_titlebar: false,
             custom_theme: String::new(),
             animations_enabled: true,
             animations_prompted: false,
+            nav_layout: NavLayout::Sidebar,
+            bg_grid: true,
         }
     }
 }

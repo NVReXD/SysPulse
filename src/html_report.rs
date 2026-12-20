@@ -410,6 +410,8 @@ mod tests {
         diag.microcode.cpu_name = "AMD Ryzen 7 <Test>".into();
         let snap = SystemSnapshot {
             created_at: "2026-12-16 17:45:00".into(),
+            pc_host: "TEST-PC".into(),
+            pc_user: "TestUser".into(),
             health_score: 92,
             health_reasons: Vec::new(),
             diagnostics: diag,
@@ -417,6 +419,7 @@ mod tests {
             security: SecurityAudit::default(),
             crash_count: 0,
             recent_crashes: Vec::new(),
+            recent_win_events: Vec::new(),
             inspected_crashes: Vec::new(),
         };
         let html = build_html_passport(&snap, false);

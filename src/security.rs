@@ -161,13 +161,38 @@ pub fn collect_security_audit() -> SecurityAudit {
     )
     .unwrap_or_default();
 
-    let (mut rt_ok, mut fw_ok, mut sb_str, mut tpm_str) = (true, true, "н/д".to_string(), "н/д".to_string());
+    let (mut rt_ok, mut fw_ok, mut sb_str, mut tpm_str) = (true, true, String::new(), String::new());
     for line in ps.lines() {
         if let Some(v) = line.strip_prefix("RT=") { rt_ok = !v.eq_ignore_ascii_case("False"); }
         else if let Some(v) = line.strip_prefix("FWOFF=") { fw_ok = v.trim() == "0"; }
         else if let Some(v) = line.strip_prefix("SB=") { sb_str = v.trim().into(); }
         else if let Some(v) = line.strip_prefix("TPM=") { tpm_str = v.trim().into(); }
         else if let Some(v) = line.strip_prefix("UPD=") { audit.last_windows_update = v.trim().into(); }
+    }
+
+    if sb_str.is_empty() || sb_str.eq_ignore_ascii_case("Unknown") {
+        if let Ok(sb_key) = hklm.open_subkey(r"SYSTEM\CurrentControlSet\Control\SecureBoot\State") {
+            if let Ok(val) = sb_key.get_value::<u32, _>("UEFISecureBootEnabled") {
+                sb_str = if val != 0 { "True".into() } else { "False".into() };
+            }
+        }
+    }
+    if sb_str.is_empty() {
+        sb_str = "н/д".into();
+    }
+
+    if tpm_str.is_empty() || tpm_str.eq_ignore_ascii_case("Unknown") {
+        let has_tpm_reg = hklm
+            .open_subkey(r"SYSTEM\CurrentControlSet\Services\TPM\WMI")
+            .is_ok()
+            || hklm
+                .open_subkey(r"SYSTEM\CurrentControlSet\Services\TPM\WMI\Endorsement")
+                .is_ok();
+        tpm_str = if has_tpm_reg {
+            "True (реестр)".into()
+        } else {
+            "н/д (нужен UAC)".into()
+        };
     }
 
     audit.shield_items.push(SecurityCheckItem {
@@ -188,11 +213,12 @@ pub fn collect_security_audit() -> SecurityAudit {
         manual_guide: "Откройте «Безопасность Windows» -> «Брандмауэр и безопасность сети» и включите защиту для частной и общедоступной сети.".into(),
         auto_fix_warning: Some("Включение Брандмауэра может запросить повторное разрешение для локальных игр и программ.".into()),
     });
+    let sb_explicitly_off = sb_str.eq_ignore_ascii_case("False");
     audit.shield_items.push(SecurityCheckItem {
         id: "hw_shield".into(),
         title: "Аппаратная защита (Secure Boot / TPM)".into(),
         status: format!("Secure Boot: {} | TPM: {}", sb_str, tpm_str),
-        is_ok: sb_str.eq_ignore_ascii_case("True") || sb_str == "н/д",
+        is_ok: !sb_explicitly_off,
         settings_uri: Some("ms-settings:deviceencryption".into()),
         manual_guide: "Secure Boot и TPM 2.0 включаются в настройках BIOS/UEFI материнской платы.".into(),
         auto_fix_warning: None,
@@ -203,7 +229,9 @@ pub fn collect_security_audit() -> SecurityAudit {
             for item in run.enum_values().flatten() {
                 let cmd = item.1.to_string();
                 let lower = cmd.to_lowercase();
-                let suspicious = lower.contains("\\temp\\")
+                let heur = analyze_script_or_command_heuristics(&cmd, &item.0);
+                let suspicious = heur.risk_score >= 25
+                    || lower.contains("\\temp\\")
                     || lower.contains("powershell")
                     || lower.contains("wscript")
                     || lower.contains("mshta");
@@ -489,7 +517,10 @@ pub fn download_and_launch_minersearch() -> Result<String> {
             if let Some(dl) = a["browser_download_url"].as_str() {
                 if dl.to_lowercase().ends_with(".zip") {
                     let zip_path = env::temp_dir().join("MinerSearch_latest.zip");
-                    let extract_dir = env::temp_dir().join("MinerSearch_extracted");
+                    let tools_base = env::var("LOCALAPPDATA")
+                        .map(|d| PathBuf::from(d).join("SysPulse").join("tools"))
+                        .unwrap_or_else(|_| PathBuf::from("SysPulseTools"));
+                    let extract_dir = tools_base.join("MinerSearch");
                     let bin = ureq::get(dl).set("User-Agent", "SysPulse/1.0").call()?;
                     let mut out = File::create(&zip_path)?;
                     std::io::copy(&mut bin.into_reader(), &mut out)?;
@@ -503,11 +534,13 @@ pub fn download_and_launch_minersearch() -> Result<String> {
                         extract_dir.display().to_string().replace('\'', "''")
                     );
                     run_powershell(&ps).context("не удалось распаковать архив MinerSearch")?;
+                    let _ = fs::remove_file(&zip_path);
 
                     if let Some(exe) = find_extracted_exe(&extract_dir) {
                         open_shell_target(&exe.display().to_string());
                         return Ok(format!(
-                            "MinerSearch загружен с GitHub Releases, распакован и запущен ({}).",
+                            "MinerSearch распакован в {} и запущен ({}).",
+                            extract_dir.display(),
                             exe.file_name().map(|s| s.to_string_lossy().to_string()).unwrap_or_default()
                         ));
                     }
@@ -788,9 +821,226 @@ pub fn scan_process_masquerading() -> Vec<MasqueradeAlert> {
     alerts
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct HeuristicRuleHit {
+    pub rule: String,
+    pub weight: u8,
+    pub detail: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ScriptHeuristicReport {
+    pub source_name: String,
+    pub risk_score: u8,
+    pub verdict: String,
+    pub entropy: f64,
+    pub hits: Vec<HeuristicRuleHit>,
+}
+
+pub fn analyze_script_or_command_heuristics(text: &str, source_name: &str) -> ScriptHeuristicReport {
+    let low = text.to_lowercase();
+    let mut hits: Vec<HeuristicRuleHit> = Vec::new();
+    let mut score: u32 = 0;
+
+    let mut add = |rule: &str, weight: u8, detail: &str| {
+        score += weight as u32;
+        hits.push(HeuristicRuleHit {
+            rule: rule.to_string(),
+            weight,
+            detail: detail.to_string(),
+        });
+    };
+
+    if low.contains("-encodedcommand")
+        || low.contains(" -enc ")
+        || low.contains(" -ec ")
+        || low.contains("frombase64string")
+    {
+        add(
+            "Обфускация PowerShell / Base64",
+            35,
+            "Обнаружен закодированный пейлоад (-EncodedCommand / FromBase64String).",
+        );
+    }
+
+    if low.contains("invoke-expression")
+        || low.contains("iex(")
+        || low.contains("iex ")
+        || low.contains("| iex")
+        || low.contains("|iex")
+    {
+        add(
+            "Динамическое исполнение (IEX / Invoke-Expression)",
+            25,
+            "Выполнение произвольной строки кода на лету — частый приём бесфайловых загрузчиков.",
+        );
+    }
+
+    if low.contains("-windowstyle hidden")
+        || low.contains("-w hidden")
+        || low.contains("-ep bypass")
+        || low.contains("executionpolicy bypass")
+    {
+        add(
+            "Скрытый запуск / обход ExecutionPolicy",
+            20,
+            "Запуск без видимого окна (-w hidden) или принудительный обход политики скриптов.",
+        );
+    }
+
+    if low.contains("downloadstring")
+        || low.contains("downloadfile")
+        || low.contains("invoke-webrequest")
+        || low.contains("start-bitstransfer")
+        || low.contains("net.webclient")
+    {
+        add(
+            "Скрытая загрузка файлов из сети",
+            25,
+            "Команда скачивает удалённый скрипт или исполняемый файл из интернета.",
+        );
+    }
+
+    if (low.contains("certutil") && low.contains("urlcache"))
+        || (low.contains("bitsadmin") && low.contains("/transfer"))
+        || (low.contains("mshta") && (low.contains("http") || low.contains("javascript:") || low.contains("vbscript:")))
+        || (low.contains("regsvr32") && low.contains("/i:http"))
+    {
+        add(
+            "Злоупотребление системной утилитой (LOLBins)",
+            35,
+            "Использование certutil/bitsadmin/mshta/regsvr32 для скрытой загрузки или запуска кода.",
+        );
+    }
+
+    if low.contains("disablerealtimemonitoring")
+        || low.contains("add-mppreference")
+        || low.contains("exclusionpath")
+        || low.contains("set-mppreference")
+    {
+        add(
+            "Вмешательство в Windows Defender",
+            40,
+            "Попытка отключить антивирусную защиту или добавить папку в исключения.",
+        );
+    }
+
+    if (low.contains("vssadmin") && low.contains("delete") && low.contains("shadows"))
+        || (low.contains("wbadmin") && low.contains("delete"))
+        || (low.contains("bcdedit") && low.contains("recoveryenabled") && low.contains("no"))
+    {
+        add(
+            "Удаление теневых копий / отключение восстановления",
+            45,
+            "Критическое поведение, характерное для шифровальщиков (Ransomware).",
+        );
+    }
+
+    if low.contains("stratum+tcp")
+        || low.contains("xmrig")
+        || low.contains("--donate-level")
+        || low.contains("cryptonight")
+    {
+        add(
+            "Признаки скрытого криптомайнера",
+            45,
+            "Обнаружены параметры пула майнинга (stratum+tcp / xmrig / cryptonight).",
+        );
+    }
+
+    if low.contains(r"currentversion\run") || (low.contains("schtasks") && low.contains("/create")) {
+        add(
+            "Закрепление в автозагрузке (Persistence)",
+            15,
+            "Скрипт добавляет запись в ветку Run реестра или создаёт задачу в Планировщике.",
+        );
+    }
+
+    if low.contains(r"\appdata\local\temp\")
+        || low.contains(r"\users\public\")
+        || (low.contains(r"\programdata\") && (low.contains(".vbs") || low.contains(".ps1") || low.contains(".bat")))
+    {
+        add(
+            "Исполнение из временного каталога",
+            15,
+            "Обращение к каталогам Temp / Public / ProgramData, часто используемым дропперами.",
+        );
+    }
+
+    let has_raw_ip_url = low.split_whitespace().any(|tok| {
+        if let Some(rest) = tok.strip_prefix("http://").or_else(|| tok.strip_prefix("https://")) {
+            let host = rest.split(['/', ':', '"', '\'']).next().unwrap_or("");
+            let parts: Vec<&str> = host.split('.').collect();
+            parts.len() == 4 && parts.iter().all(|p| !p.is_empty() && p.chars().all(|c| c.is_ascii_digit()))
+        } else {
+            false
+        }
+    });
+    if has_raw_ip_url {
+        add(
+            "Прямая ссылка на IP-адрес (без домена)",
+            15,
+            "Подключение напрямую к сырому IPv4-адресу — типично для C2-серверов.",
+        );
+    }
+
+    let entropy = compute_shannon_entropy(text.as_bytes());
+    if text.len() >= 120 && entropy >= 5.45 {
+        add(
+            "Высокая энтропия текста (обфускация)",
+            20,
+            &format!("Энтропия Шеннона {:.2} бит/байт (выше порога 5.45 для обычного кода).", entropy),
+        );
+    }
+
+    let risk_score = score.min(100) as u8;
+    let verdict = if risk_score >= 60 {
+        "Высокий риск — вероятна вредоносная или обфусцированная команда!".to_string()
+    } else if risk_score >= 25 {
+        "Требует внимания — обнаружены потенциально опасные конструкции.".to_string()
+    } else {
+        "Подозрительных конструкций не обнаружено (низкий риск).".to_string()
+    };
+
+    ScriptHeuristicReport {
+        source_name: source_name.to_string(),
+        risk_score,
+        verdict,
+        entropy,
+        hits,
+    }
+}
+
+pub fn analyze_script_file_heuristics(path: &Path) -> Result<ScriptHeuristicReport, String> {
+    let bytes = fs::read(path).map_err(|e| format!("Не удалось прочитать файл: {}", e))?;
+    let slice = if bytes.len() > 1024 * 1024 { &bytes[..1024 * 1024] } else { &bytes[..] };
+    let text = String::from_utf8_lossy(slice);
+    let name = path
+        .file_name()
+        .map(|n| n.to_string_lossy().to_string())
+        .unwrap_or_else(|| path.display().to_string());
+    Ok(analyze_script_or_command_heuristics(&text, &name))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn detects_obfuscated_powershell_and_lolbins_heuristics() {
+        let cmd = "powershell.exe -w hidden -ep bypass -EncodedCommand SQBFAFgAIAAoAE4AZQB3AC0ATwBiAGoAZQBjAHQAIABOAGUAdAAuAFcAZQBiAEMAbABpAGUAbgB0ACkA; vssadmin delete shadows /all";
+        let rep = analyze_script_or_command_heuristics(cmd, "dropper.ps1");
+        assert!(rep.risk_score >= 70);
+        assert!(rep.hits.len() >= 3);
+    }
+
+    #[test]
+    fn keeps_clean_script_low_risk() {
+        let cmd = "@echo off\necho Backing up project files...\nxcopy C:\\Work D:\\Backup /E /Y\n";
+        let rep = analyze_script_or_command_heuristics(cmd, "backup.bat");
+        assert_eq!(rep.risk_score, 0);
+        assert!(rep.hits.is_empty());
+    }
 
     #[test]
     fn shannon_entropy_bounds_are_exact() {

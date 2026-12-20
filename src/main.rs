@@ -85,6 +85,8 @@ fn run_cli_export(args: &[String]) {
     } else {
         let snap = SystemSnapshot {
             created_at: Local::now().format("%Y-%m-%d %H:%M:%S").to_string(),
+            pc_host: std::env::var("COMPUTERNAME").unwrap_or_default(),
+            pc_user: std::env::var("USERNAME").unwrap_or_default(),
             health_score,
             health_reasons,
             diagnostics: diag,
@@ -92,6 +94,7 @@ fn run_cli_export(args: &[String]) {
             security: sec,
             crash_count: crashes.len(),
             recent_crashes: crashes.into_iter().take(15).collect(),
+            recent_win_events: Vec::new(),
             inspected_crashes: Vec::new(),
         };
         if is_html {

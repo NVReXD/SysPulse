@@ -47,13 +47,22 @@ fn main() {
         }
     } else {
         let obj_path = out_dir.join("syspulse_res.o");
-        let status = Command::new("x86_64-w64-mingw32-windres")
+        let status = Command::new("llvm-windres")
             .arg(&rc_path)
             .arg("-O")
             .arg("coff")
             .arg("-o")
             .arg(&obj_path)
             .status()
+            .or_else(|_| {
+                Command::new("x86_64-w64-mingw32-windres")
+                    .arg(&rc_path)
+                    .arg("-O")
+                    .arg("coff")
+                    .arg("-o")
+                    .arg(&obj_path)
+                    .status()
+            })
             .or_else(|_| {
                 Command::new("windres")
                     .arg(&rc_path)

@@ -2,14 +2,14 @@ use crate::win32::CREATE_NO_WINDOW;
 use serde::{Deserialize, Serialize};
 use std::os::windows::process::CommandExt;
 use std::process::Command;
-use sysinfo::{ProcessesToUpdate, System};
+use sysinfo::{ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ProcessSort {
     Cpu,
     Ram,
     Name,
-    Pid,
+    Type,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -52,7 +52,12 @@ pub fn is_system_process(name: &str, exe_path: &str) -> bool {
 }
 
 pub fn collect_processes(sys: &mut System) -> Vec<ProcessEntry> {
-    sys.refresh_processes(ProcessesToUpdate::All, true);
+    let kind = ProcessRefreshKind::nothing()
+        .with_cpu()
+        .with_memory()
+        .with_exe(UpdateKind::OnlyIfNotSet)
+        .with_cmd(UpdateKind::OnlyIfNotSet);
+    sys.refresh_processes_specifics(ProcessesToUpdate::All, true, kind);
     let cpus = sys.cpus().len().max(1) as f32;
     let mut out = Vec::with_capacity(sys.processes().len());
     for (pid, proc_) in sys.processes() {
@@ -87,6 +92,7 @@ pub fn filter_and_sort_processes(
     needle: &str,
     hide_system: bool,
     sort: ProcessSort,
+    ascending: bool,
 ) -> Vec<ProcessEntry> {
     let q = needle.trim().to_lowercase();
     let mut list: Vec<ProcessEntry> = all
@@ -107,23 +113,30 @@ pub fn filter_and_sort_processes(
         .cloned()
         .collect();
 
-    match sort {
-        ProcessSort::Cpu => list.sort_by(|a, b| {
-            b.cpu_pct
-                .partial_cmp(&a.cpu_pct)
+    list.sort_by(|a, b| {
+        let ord = match sort {
+            ProcessSort::Cpu => a
+                .cpu_pct
+                .partial_cmp(&b.cpu_pct)
                 .unwrap_or(std::cmp::Ordering::Equal)
-                .then_with(|| b.ram_mb.partial_cmp(&a.ram_mb).unwrap_or(std::cmp::Ordering::Equal))
-        }),
-        ProcessSort::Ram => list.sort_by(|a, b| {
-            b.ram_mb
-                .partial_cmp(&a.ram_mb)
+                .then_with(|| a.ram_mb.partial_cmp(&b.ram_mb).unwrap_or(std::cmp::Ordering::Equal)),
+            ProcessSort::Ram => a
+                .ram_mb
+                .partial_cmp(&b.ram_mb)
                 .unwrap_or(std::cmp::Ordering::Equal)
-        }),
-        ProcessSort::Name => {
-            list.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
-        }
-        ProcessSort::Pid => list.sort_by_key(|p| p.pid),
-    }
+                .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase())),
+            ProcessSort::Name => a
+                .name
+                .to_lowercase()
+                .cmp(&b.name.to_lowercase())
+                .then_with(|| a.pid.cmp(&b.pid)),
+            ProcessSort::Type => a
+                .is_system
+                .cmp(&b.is_system)
+                .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase())),
+        };
+        if ascending { ord } else { ord.reverse() }
+    });
     list
 }
 
@@ -200,7 +213,9 @@ pub struct ServiceEntry {
 
 #[link(name = "kernel32")]
 unsafe extern "system" {
+    fn GetCurrentProcess() -> isize;
     fn OpenProcess(desired_access: u32, inherit_handle: i32, process_id: u32) -> isize;
+    fn TerminateProcess(process: isize, exit_code: u32) -> i32;
     fn CloseHandle(handle: isize) -> i32;
     fn SetPriorityClass(process: isize, priority_class: u32) -> i32;
     fn SetProcessAffinityMask(process: isize, affinity_mask: usize) -> i32;
@@ -737,10 +752,136 @@ pub fn set_process_priority(pid: u32, class: u32, label: &str) -> Result<String,
     }
 }
 
+#[link(name = "advapi32")]
+unsafe extern "system" {
+    fn OpenProcessToken(process_handle: isize, desired_access: u32, token_handle: *mut isize) -> i32;
+    fn LookupPrivilegeValueW(system_name: *const u16, name: *const u16, luid: *mut Luid) -> i32;
+    fn AdjustTokenPrivileges(
+        token_handle: isize,
+        disable_all: i32,
+        new_state: *const TokenPrivileges,
+        buffer_length: u32,
+        previous_state: *mut std::ffi::c_void,
+        return_length: *mut u32,
+    ) -> i32;
+}
+
+#[repr(C)]
+struct Luid {
+    low_part: u32,
+    high_part: i32,
+}
+
+#[repr(C)]
+struct LuidAndAttributes {
+    luid: Luid,
+    attributes: u32,
+}
+
+#[repr(C)]
+struct TokenPrivileges {
+    privilege_count: u32,
+    privileges: [LuidAndAttributes; 1],
+}
+
+const TOKEN_ADJUST_PRIVILEGES: u32 = 0x0020;
+const TOKEN_QUERY: u32 = 0x0008;
+const SE_PRIVILEGE_ENABLED: u32 = 0x0000_0002;
+const PROCESS_TERMINATE: u32 = 0x0001;
+
+pub fn enable_se_debug_privilege() {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| unsafe {
+        let mut token: isize = 0;
+        if OpenProcessToken(
+            GetCurrentProcess(),
+            TOKEN_ADJUST_PRIVILEGES | TOKEN_QUERY,
+            &mut token,
+        ) == 0
+            || token == 0
+        {
+            return;
+        }
+        let name: Vec<u16> = "SeDebugPrivilege\0".encode_utf16().collect();
+        let mut luid = Luid { low_part: 0, high_part: 0 };
+        if LookupPrivilegeValueW(std::ptr::null(), name.as_ptr(), &mut luid) != 0 {
+            let tp = TokenPrivileges {
+                privilege_count: 1,
+                privileges: [LuidAndAttributes {
+                    luid,
+                    attributes: SE_PRIVILEGE_ENABLED,
+                }],
+            };
+            let _ = AdjustTokenPrivileges(
+                token,
+                0,
+                &tp,
+                std::mem::size_of::<TokenPrivileges>() as u32,
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+            );
+        }
+        CloseHandle(token);
+    });
+}
+
+fn terminate_single_pid_direct(pid: u32) -> bool {
+    enable_se_debug_privilege();
+    unsafe {
+        let h = OpenProcess(PROCESS_TERMINATE, 0, pid);
+        if h != 0 {
+            let ok = TerminateProcess(h, 1) != 0;
+            CloseHandle(h);
+            return ok;
+        }
+    }
+    false
+}
+
 pub fn terminate_process(pid: u32, tree: bool) -> Result<String, String> {
     if pid == 0 || pid == 4 {
         return Err("Нельзя завершать системное ядро (PID 0/4).".into());
     }
+    enable_se_debug_privilege();
+
+    if !tree && terminate_single_pid_direct(pid) {
+        return Ok(format!("Процесс PID {} завершён (Win32 SeDebugPrivilege).", pid));
+    }
+
+    if tree {
+
+        let mut sys = System::new();
+        let all = collect_processes(&mut sys);
+        let mut to_kill = Vec::new();
+        let mut stack = vec![pid];
+        let mut seen = std::collections::HashSet::new();
+        while let Some(cur) = stack.pop() {
+            if !seen.insert(cur) {
+                continue;
+            }
+            to_kill.push(cur);
+            for p in &all {
+                if p.parent_pid == Some(cur) {
+                    stack.push(p.pid);
+                }
+            }
+        }
+        let mut killed_root = false;
+        for &kpid in to_kill.iter().rev() {
+            let ok = terminate_single_pid_direct(kpid);
+            if kpid == pid && ok {
+                killed_root = true;
+            }
+        }
+        if killed_root {
+            return Ok(format!(
+                "Дерево процесса PID {} завершено ({} шт., Win32 SeDebugPrivilege).",
+                pid,
+                to_kill.len()
+            ));
+        }
+    }
+
     let pid_s = pid.to_string();
     let args: Vec<&str> = if tree {
         vec!["/PID", &pid_s, "/T", "/F"]
@@ -760,7 +901,7 @@ pub fn terminate_process(pid: u32, tree: bool) -> Result<String, String> {
         }
     } else {
         Err(format!(
-            "Не удалось завершить PID {} (код {:?} — проверьте права доступа).",
+            "Не удалось завершить PID {} (код {:?} — возможно, защищённый процесс PPL или нужны права администратора).",
             pid,
             out.status.code()
         ))
@@ -814,16 +955,18 @@ mod tests {
             },
         ];
 
-        let by_cpu = filter_and_sort_processes(&sample, "", true, ProcessSort::Cpu);
+        let by_cpu = filter_and_sort_processes(&sample, "", true, ProcessSort::Cpu, false);
         assert_eq!(by_cpu.len(), 2);
         assert_eq!(by_cpu[0].name, "discord.exe");
 
-        let by_ram = filter_and_sort_processes(&sample, "", true, ProcessSort::Ram);
+        let by_ram = filter_and_sort_processes(&sample, "", true, ProcessSort::Ram, false);
         assert_eq!(by_ram[0].name, "chrome.exe");
 
-        let by_pid = filter_and_sort_processes(&sample, "200", false, ProcessSort::Pid);
-        assert_eq!(by_pid.len(), 1);
-        assert_eq!(by_pid[0].pid, 200);
+        let by_name = filter_and_sort_processes(&sample, "", false, ProcessSort::Name, true);
+        assert_eq!(by_name[0].name, "chrome.exe");
+
+        let by_type = filter_and_sort_processes(&sample, "", false, ProcessSort::Type, true);
+        assert!(!by_type[0].is_system);
     }
 
     #[test]

@@ -1,5 +1,5 @@
 use crate::diagnostics::{BenchmarkResults, SystemDiagnostics};
-use crate::logs_crash::{CrashReport, LogSummary};
+use crate::logs_crash::{CrashReport, LogSummary, WinEventEntry};
 use crate::security::SecurityAudit;
 use chrono::Local;
 use serde::{Deserialize, Serialize};
@@ -17,6 +17,10 @@ pub enum AiExportFormat {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SystemSnapshot {
     pub created_at: String,
+    #[serde(default)]
+    pub pc_host: String,
+    #[serde(default)]
+    pub pc_user: String,
     pub health_score: u8,
     pub health_reasons: Vec<String>,
     pub diagnostics: SystemDiagnostics,
@@ -24,6 +28,8 @@ pub struct SystemSnapshot {
     pub security: SecurityAudit,
     pub crash_count: usize,
     pub recent_crashes: Vec<CrashReport>,
+    #[serde(default)]
+    pub recent_win_events: Vec<WinEventEntry>,
     #[serde(default)]
     pub inspected_crashes: Vec<LogSummary>,
 }
@@ -88,15 +94,36 @@ pub fn compute_health_score(
     (score.clamp(0, 100) as u8, reasons)
 }
 
+fn replace_case_insensitive(haystack: &str, needle: &str, replacement: &str) -> String {
+    if needle.is_empty() {
+        return haystack.to_string();
+    }
+    let hay_low = haystack.to_lowercase();
+    let ndl_low = needle.to_lowercase();
+    if hay_low.len() != haystack.len() {
+        return haystack.replace(needle, replacement);
+    }
+    let mut out = String::with_capacity(haystack.len());
+    let mut start = 0;
+    while let Some(pos) = hay_low[start..].find(&ndl_low) {
+        let abs = start + pos;
+        out.push_str(&haystack[start..abs]);
+        out.push_str(replacement);
+        start = abs + needle.len();
+    }
+    out.push_str(&haystack[start..]);
+    out
+}
+
 pub fn anonymize_text(input: &str, username: &str, hostname: &str) -> String {
     let mut out = input.to_string();
     if !username.is_empty() {
-        out = out.replace(&format!("\\Users\\{}", username), "\\Users\\<USER>");
-        out = out.replace(&format!("/Users/{}", username), "/Users/<USER>");
-        out = out.replace(username, "<USER>");
+        out = replace_case_insensitive(&out, &format!("\\Users\\{}", username), "\\Users\\<USER>");
+        out = replace_case_insensitive(&out, &format!("/Users/{}", username), "/Users/<USER>");
+        out = replace_case_insensitive(&out, username, "<USER>");
     }
     if !hostname.is_empty() {
-        out = out.replace(hostname, "<PC_NAME>");
+        out = replace_case_insensitive(&out, hostname, "<PC_NAME>");
     }
 
     let mut result = String::with_capacity(out.len());
@@ -139,8 +166,11 @@ pub fn build_ai_report(snapshot: &SystemSnapshot, format: AiExportFormat, anonym
 }
 
 fn format_markdown_body(s: &SystemSnapshot) -> String {
+    let host_disp = if s.pc_host.is_empty() { "н/д" } else { &s.pc_host };
+    let user_disp = if s.pc_user.is_empty() { "н/д" } else { &s.pc_user };
     let mut md = format!(
         "# Системный отчёт SysPulse ({})\n\
+         - **ПК / Пользователь:** {} / {}\n\
          - **Индекс здоровья:** {} / 100\n\
          - **ОС:** {}\n\
          - **CPU:** {} (микрокод: {}, устарел: {})\n\
@@ -153,6 +183,8 @@ fn format_markdown_body(s: &SystemSnapshot) -> String {
          - **Время загрузки (Event ID 100):** {:?} сек\n\
          - **Игровая готовность:** {}, HAGS={}, GameMode={}, Питание={}\n",
         s.created_at,
+        host_disp,
+        user_disp,
         s.health_score,
         s.diagnostics.os_version,
         s.diagnostics.microcode.cpu_name,
@@ -198,10 +230,47 @@ fn format_markdown_body(s: &SystemSnapshot) -> String {
         s.security.masquerade_alerts.len()
     ));
 
-    if !s.recent_crashes.is_empty() {
-        md.push_str("\n## Последние краш-репорты (Minidump / WER)\n");
+    if !s.security.startup_entries.is_empty() {
+        md.push_str("\n### Фрагмент автозагрузки (до 5 записей)\n");
+        for st in s.security.startup_entries.iter().take(5) {
+            let p_disp = if st.exe_path.is_empty() { &st.command } else { &st.exe_path };
+            md.push_str(&format!("- [{}] {}: {}\n", st.scope, st.name, p_disp));
+        }
+    }
+
+    if !s.security.hosts_custom_lines.is_empty() {
+        md.push_str("\n### Нестандартные строки в hosts (до 5)\n");
+        for h in s.security.hosts_custom_lines.iter().take(5) {
+            md.push_str(&format!("- {}\n", h));
+        }
+    }
+
+    md.push_str("\n## Последние краш-репорты (Minidump / WER)\n");
+    if s.recent_crashes.is_empty() {
+        md.push_str("- Краш-дампы (BSOD Minidump / WER) не обнаружены.\n");
+    } else {
         for c in s.recent_crashes.iter().take(10) {
-            md.push_str(&format!("- [{}] {} ({})\n", c.source, c.app_or_module, c.event_type));
+            md.push_str(&format!(
+                "- [{}] {} ({}, {}) — {}\n",
+                c.source,
+                c.app_or_module,
+                c.event_type,
+                c.timestamp,
+                c.path
+            ));
+        }
+    }
+
+    if !s.recent_win_events.is_empty() {
+        md.push_str(&format!(
+            "\n## Критические события Windows и LiveKernelEvent ({} шт., показаны первые 10)\n",
+            s.recent_win_events.len()
+        ));
+        for ev in s.recent_win_events.iter().take(10) {
+            md.push_str(&format!(
+                "- [{}] {} | {} (ID {}) — {}\n",
+                ev.level, ev.time_created, ev.provider, ev.event_id, ev.message
+            ));
         }
     }
 

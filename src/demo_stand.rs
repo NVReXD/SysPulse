@@ -127,6 +127,8 @@ Sig[6].Value=c0000005 (Access Violation)\r\n";
 
     let snap_before = SystemSnapshot {
         created_at: "Демо: До обслуживания".into(),
+        pc_host: "DEMO-PC".into(),
+        pc_user: "DemoUser".into(),
         health_score: 55,
         health_reasons: vec![
             "Устаревший микрокод 0x123".into(),
@@ -137,10 +139,13 @@ Sig[6].Value=c0000005 (Access Violation)\r\n";
         security: current_sec.clone(),
         crash_count: 3,
         recent_crashes: Vec::new(),
+        recent_win_events: Vec::new(),
         inspected_crashes: Vec::new(),
     };
     let snap_after = SystemSnapshot {
         created_at: "Демо: После обслуживания".into(),
+        pc_host: "DEMO-PC".into(),
+        pc_user: "DemoUser".into(),
         health_score: 95,
         health_reasons: Vec::new(),
         diagnostics: diag_after,
@@ -148,6 +153,7 @@ Sig[6].Value=c0000005 (Access Violation)\r\n";
         security: current_sec.clone(),
         crash_count: 0,
         recent_crashes: Vec::new(),
+        recent_win_events: Vec::new(),
         inspected_crashes: Vec::new(),
     };
 

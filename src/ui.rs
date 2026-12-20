@@ -33,17 +33,20 @@ use crate::processes::{
 };
 use crate::recovery::{RecoveryAction, run_recovery_action};
 use crate::security::{
-    FileCheckResult, SecurityAudit, apply_auto_fix, collect_security_audit,
+    FileCheckResult, ScriptHeuristicReport, SecurityAudit, analyze_script_file_heuristics,
+    analyze_script_or_command_heuristics, apply_auto_fix, collect_security_audit,
     download_and_launch_kvrt, download_and_launch_minersearch, inspect_file_hashes_and_signature,
     query_or_upload_virustotal, run_defender_quick_scan,
 };
-use crate::settings::{AccentPreset, AppSettings, SettingsService, ThemeMode};
+use crate::settings::{AccentPreset, AppSettings, NavLayout, SettingsService, ThemeMode};
 use crate::theme::{
     CustomThemeDef, accent_button, accent_swatch, animations_enabled, apply_theme,
-    builtin_theme_presets, card_frame, chip, draw_brand_header, draw_ring, help_badge, ic, icons,
-    install_windows_fonts, load_custom_themes, metric_bar, nav_item, nav_item_animated, palette,
-    resolve_custom_theme, set_accent_preset, set_animations_enabled, set_backdrop_ok,
-    set_custom_theme, settings_row, sparkline_chart, toggle_switch, with_icon, write_example_theme,
+    bento_subcard_frame, builtin_theme_presets, card_frame, chip, chip_with_icon, draw_bg_grid,
+    draw_brand_header, draw_gradient_ring, draw_vector_chip_art, gradient_accent_button,
+    help_badge, ic, icons, install_windows_fonts, load_custom_themes, metric_bar, nav_item,
+    nav_item_animated, palette, resolve_custom_theme, set_accent_preset, set_animations_enabled,
+    set_backdrop_ok, set_custom_theme, set_glass_strength, settings_row, sparkline_chart,
+    status_pill, toggle_switch, with_icon, write_example_theme,
 };
 use crate::win32::{
     ensure_frameless_style_clean, find_locking_processes, is_context_menu_installed,
@@ -90,11 +93,20 @@ enum NetSubTab {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum NetSort {
+    Name,
+    Protocol,
+    State,
+    Scope,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ProcPropTab {
     General,
     Modules,
     Threads,
     Services,
+    Sockets,
 }
 
 #[derive(Debug, Clone)]
@@ -220,6 +232,8 @@ pub struct SysPulseApp {
     net_events: VecDeque<NetEvent>,
     net_filter: String,
     net_selected_procs: HashSet<String>,
+    net_sort: NetSort,
+    net_sort_asc: bool,
     net_auto_refresh: bool,
     net_hide_loopback: bool,
     net_last_poll: Instant,
@@ -251,6 +265,9 @@ pub struct SysPulseApp {
     proc_filter: String,
     proc_hide_system: bool,
     proc_sort: ProcessSort,
+    proc_sort_asc: bool,
+    proc_display_cache: Vec<(ProcessEntry, usize)>,
+    proc_cache_dirty: bool,
     proc_selected_pid: Option<u32>,
     proc_auto_refresh: bool,
     proc_last_poll: Instant,
@@ -268,6 +285,10 @@ pub struct SysPulseApp {
     proc_prop_threads: Vec<ThreadInfo>,
     proc_prop_services: Vec<ServiceEntry>,
     proc_hash_cache: std::collections::HashMap<String, FileCheckResult>,
+    proc_prop_cmd_heur: Option<ScriptHeuristicReport>,
+    proc_suspended_pids: HashSet<u32>,
+    script_heur_input: String,
+    script_heur_report: Option<ScriptHeuristicReport>,
     sidebar_grp_other: bool,
     tab_switch_at: Option<Instant>,
     tab_fade_from: Option<MainTab>,
@@ -293,6 +314,7 @@ impl SysPulseApp {
         let active_custom = resolve_custom_theme(&settings.custom_theme, &settings_svc.themes_dir());
         set_custom_theme(active_custom);
         set_animations_enabled(settings.animations_enabled);
+        set_glass_strength(settings.glass_strength);
         install_windows_fonts(&cc.egui_ctx);
         cc.egui_ctx.set_zoom_factor(settings.ui_scale.clamp(0.5, 2.0));
 
@@ -367,6 +389,8 @@ impl SysPulseApp {
             net_events: VecDeque::with_capacity(200),
             net_filter: String::new(),
             net_selected_procs: HashSet::new(),
+            net_sort: NetSort::Name,
+            net_sort_asc: true,
             net_auto_refresh: true,
             net_hide_loopback: true,
             net_last_poll: Instant::now() - Duration::from_secs(10),
@@ -396,6 +420,9 @@ impl SysPulseApp {
             proc_filter: String::new(),
             proc_hide_system: false,
             proc_sort: ProcessSort::Cpu,
+            proc_sort_asc: false,
+            proc_display_cache: Vec::new(),
+            proc_cache_dirty: true,
             proc_selected_pid: None,
             proc_auto_refresh: true,
             proc_last_poll: Instant::now() - Duration::from_secs(10),
@@ -413,6 +440,10 @@ impl SysPulseApp {
             proc_prop_threads: Vec::new(),
             proc_prop_services: Vec::new(),
             proc_hash_cache: std::collections::HashMap::new(),
+            proc_prop_cmd_heur: None,
+            proc_suspended_pids: HashSet::new(),
+            script_heur_input: String::new(),
+            script_heur_report: None,
             sidebar_grp_other: false,
             tab_switch_at: None,
             tab_fade_from: None,
@@ -460,6 +491,8 @@ impl SysPulseApp {
     fn build_current_snapshot(&self) -> SystemSnapshot {
         SystemSnapshot {
             created_at: Local::now().format("%Y-%m-%d %H:%M:%S").to_string(),
+            pc_host: std::env::var("COMPUTERNAME").unwrap_or_default(),
+            pc_user: std::env::var("USERNAME").unwrap_or_default(),
             health_score: self.health_score,
             health_reasons: self.health_reasons.clone(),
             diagnostics: self.diag.clone(),
@@ -467,6 +500,7 @@ impl SysPulseApp {
             security: self.sec.clone(),
             crash_count: self.crashes.len(),
             recent_crashes: self.crashes.iter().take(15).cloned().collect(),
+            recent_win_events: self.win_events.iter().take(20).cloned().collect(),
             inspected_crashes: self.ai_attached_crashes.clone(),
         }
     }
@@ -624,6 +658,9 @@ impl SysPulseApp {
                     self.win_events_busy = false;
                     logger::log_action("LOGS", &format!("Загружен журнал событий Windows: {} записей", evs.len()));
                     self.win_events = evs;
+                    if self.show_ai_modal {
+                        self.refresh_ai_preview();
+                    }
                 }
                 BgMsg::ProcServicesDone { pid, services } => {
                     if self.proc_props_pid == Some(pid) {
@@ -830,6 +867,7 @@ impl SysPulseApp {
             None => false,
         };
         set_backdrop_ok(self.settings.liquid_glass && self.backdrop_ok);
+        set_glass_strength(self.settings.glass_strength);
         apply_theme(ctx, self.settings.theme, self.settings.liquid_glass);
         logger::log_action(
             "UI",
@@ -901,9 +939,25 @@ impl SysPulseApp {
 
                 ui.horizontal(|ui| {
                     ui.set_height(34.0);
-                    let (dot_r, _) = ui.allocate_exact_size(egui::vec2(8.0, 8.0), egui::Sense::hover());
-                    ui.painter().circle_filled(dot_r.center(), 3.5, p.accent);
-                    ui.label(RichText::new("SysPulse").size(12.5).strong().color(p.text_dim));
+
+                    let (ir, _) = ui.allocate_exact_size(egui::vec2(18.0, 18.0), egui::Sense::hover());
+                    let ip = ui.painter();
+                    ip.rect_filled(ir, CornerRadius::same(5), p.accent);
+                    let cy = ir.center().y;
+                    let lx = ir.left() + 2.5;
+                    let w = ir.width() - 5.0;
+                    ip.add(egui::Shape::line(
+                        vec![
+                            egui::pos2(lx, cy),
+                            egui::pos2(lx + w * 0.28, cy),
+                            egui::pos2(lx + w * 0.44, cy - 4.5),
+                            egui::pos2(lx + w * 0.60, cy + 4.0),
+                            egui::pos2(lx + w * 0.76, cy),
+                            egui::pos2(lx + w, cy),
+                        ],
+                        Stroke::new(1.5_f32, Color32::WHITE),
+                    ));
+                    ui.label(RichText::new("SysPulse").size(12.5).strong().color(p.text));
 
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         ui.spacing_mut().item_spacing.x = 2.0;
@@ -983,145 +1037,170 @@ impl SysPulseApp {
                     tr(lang, "Системный центр Windows", "Windows System Suite"),
                 );
 
-                ui.add_space(16.0);
+                ui.add_space(12.0);
                 self.render_health_card(ui);
-                ui.add_space(16.0);
+                ui.add_space(12.0);
 
                 ui.label(RichText::new(tr(lang, "РАЗДЕЛЫ", "SECTIONS")).size(11.0).strong().color(p.text_dim));
                 ui.add_space(4.0);
 
-                let pill_bg_idx = ui.painter().add(egui::Shape::Noop);
-                let pill_bar_idx = ui.painter().add(egui::Shape::Noop);
-                let mut active_rect: Option<egui::Rect> = None;
+                let bottom_reserved = 88.0_f32;
+                let sections_max_h = (ui.available_height() - bottom_reserved).max(80.0);
 
-                let mut draw_tab = |app: &mut Self, ui: &mut egui::Ui, tab: MainTab| {
-                    let (glyph, title, _) = app.tab_meta(tab);
-                    let is_active = app.active_tab == tab;
-                    let resp = nav_item_animated(ui, glyph, title, is_active, false);
-                    if is_active {
-                        active_rect = Some(resp.rect);
-                    }
-                    if resp.clicked() && !is_active {
-                        app.tab_fade_from = Some(app.active_tab);
-                        app.active_tab = tab;
-                        app.tab_switch_at = Some(Instant::now());
-                        logger::log_action("NAV", &format!("Переход на вкладку {:?}", tab));
-                        if tab == MainTab::Network {
-                            app.refresh_network_now();
-                        } else if tab == MainTab::Processes {
-                            app.refresh_processes_now();
+                ScrollArea::vertical()
+                    .id_salt("sidebar_sections_scroll")
+                    .max_height(sections_max_h)
+                    .auto_shrink([false, false])
+                    .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::VisibleWhenNeeded)
+                    .show(ui, |ui| {
+                        let content_top_y = ui.cursor().min.y;
+
+                        let pill_bg_idx = ui.painter().add(egui::Shape::Noop);
+                        let pill_bar_idx = ui.painter().add(egui::Shape::Noop);
+                        let mut active_rect: Option<egui::Rect> = None;
+
+                        let mut draw_tab = |app: &mut Self, ui: &mut egui::Ui, tab: MainTab| {
+                            let (glyph, title, _) = app.tab_meta(tab);
+                            let is_active = app.active_tab == tab;
+                            let resp = nav_item_animated(ui, glyph, title, is_active, false);
+                            if is_active {
+                                active_rect = Some(resp.rect);
+                            }
+                            if resp.clicked() && !is_active {
+                                app.tab_fade_from = Some(app.active_tab);
+                                app.active_tab = tab;
+                                app.tab_switch_at = Some(Instant::now());
+                                logger::log_action("NAV", &format!("Переход на вкладку {:?}", tab));
+                                if tab == MainTab::Network {
+                                    app.refresh_network_now();
+                                } else if tab == MainTab::Processes {
+                                    app.refresh_processes_now();
+                                }
+                            }
+                        };
+
+                        for tab in [
+                            MainTab::Diagnostics,
+                            MainTab::Processes,
+                            MainTab::Cleaner,
+                            MainTab::Recovery,
+                            MainTab::LogsCrash,
+                            MainTab::Security,
+                            MainTab::Network,
+                        ] {
+                            draw_tab(self, ui, tab);
                         }
-                    }
-                };
 
-                for tab in [
-                    MainTab::Diagnostics,
-                    MainTab::Processes,
-                    MainTab::Cleaner,
-                    MainTab::Recovery,
-                    MainTab::LogsCrash,
-                    MainTab::Security,
-                    MainTab::Network,
-                ] {
-                    draw_tab(self, ui, tab);
-                }
+                        ui.add_space(6.0);
+                        let desired = egui::vec2(ui.available_width(), 30.0);
+                        let (g_rect, g_resp) = ui.allocate_exact_size(desired, egui::Sense::click());
+                        let mut just_opened_other = false;
+                        if g_resp.clicked() {
+                            self.sidebar_grp_other = !self.sidebar_grp_other;
+                            if self.sidebar_grp_other {
+                                just_opened_other = true;
+                            }
+                        }
+                        let t_raw = if animations_enabled() {
+                            ui.ctx().animate_bool_with_time(
+                                egui::Id::new("sidebar_grp_other"),
+                                self.sidebar_grp_other,
+                                0.26,
+                            )
+                        } else if self.sidebar_grp_other {
+                            1.0
+                        } else {
+                            0.0
+                        };
+                        let t = 1.0 - (1.0 - t_raw).powi(3);
 
-                ui.add_space(6.0);
-                let desired = egui::vec2(ui.available_width(), 30.0);
-                let (g_rect, g_resp) = ui.allocate_exact_size(desired, egui::Sense::click());
-                if g_resp.clicked() {
-                    self.sidebar_grp_other = !self.sidebar_grp_other;
-                }
-                let t_raw = if animations_enabled() {
-                    ui.ctx().animate_bool_with_time(
-                        egui::Id::new("sidebar_grp_other"),
-                        self.sidebar_grp_other,
-                        0.26,
-                    )
-                } else if self.sidebar_grp_other {
-                    1.0
-                } else {
-                    0.0
-                };
-                let t = 1.0 - (1.0 - t_raw).powi(3);
-
-                if ui.is_rect_visible(g_rect) {
-                    let bg = if self.sidebar_grp_other {
-                        Color32::from_rgba_unmultiplied(p.accent.r(), p.accent.g(), p.accent.b(), 38)
-                    } else if g_resp.hovered() {
-                        p.surface_hi
-                    } else {
-                        Color32::TRANSPARENT
-                    };
-                    if bg != Color32::TRANSPARENT {
-                        ui.painter().rect_filled(g_rect, CornerRadius::same(9), bg);
-                    }
-                    let arrow = if self.sidebar_grp_other { "▾" } else { "▸" };
-                    let title = format!("{}  {}", arrow, tr(lang, "ПРОЧЕЕ", "MORE"));
-                    let fg = if self.sidebar_grp_other || g_resp.hovered() { p.text } else { p.text_dim };
-                    ui.painter().text(
-                        egui::pos2(g_rect.left() + 11.0, g_rect.center().y),
-                        egui::Align2::LEFT_CENTER,
-                        title,
-                        FontId::proportional(11.5),
-                        fg,
-                    );
-                }
-
-                if t > 0.01 {
-                    let full_h = 46.0_f32;
-                    let cur_h = full_h * t;
-                    let start_pos = ui.cursor().min;
-                    let clip = egui::Rect::from_min_size(
-                        start_pos,
-                        egui::vec2(ui.available_width(), cur_h),
-                    );
-                    ui.scope_builder(egui::UiBuilder::new().max_rect(clip), |ui| {
-                        ui.set_clip_rect(clip.intersect(ui.clip_rect()));
-                        ui.multiply_opacity(t * 0.85);
-                        ui.add_space(4.0);
-                        ui.indent(egui::Id::new("sidebar_other_indent"), |ui| {
-                            ui.label(
-                                RichText::new(tr(
-                                    lang,
-                                    "Плагины, Твики и будущие модули",
-                                    "Plugins, Tweaks & future modules",
-                                ))
-                                .size(11.5)
-                                .color(p.text_dim),
+                        if ui.is_rect_visible(g_rect) {
+                            let bg = if self.sidebar_grp_other {
+                                Color32::from_rgba_unmultiplied(p.accent.r(), p.accent.g(), p.accent.b(), 38)
+                            } else if g_resp.hovered() {
+                                p.surface_hi
+                            } else {
+                                Color32::TRANSPARENT
+                            };
+                            if bg != Color32::TRANSPARENT {
+                                ui.painter().rect_filled(g_rect, CornerRadius::same(9), bg);
+                            }
+                            let arrow = if self.sidebar_grp_other { "▾" } else { "▸" };
+                            let title = format!("{}  {}", arrow, tr(lang, "ПРОЧЕЕ", "MORE"));
+                            let fg = if self.sidebar_grp_other || g_resp.hovered() { p.text } else { p.text_dim };
+                            ui.painter().text(
+                                egui::pos2(g_rect.left() + 11.0, g_rect.center().y),
+                                egui::Align2::LEFT_CENTER,
+                                title,
+                                FontId::proportional(11.5),
+                                fg,
                             );
-                        });
-                    });
-                    ui.advance_cursor_after_rect(clip);
-                }
+                        }
 
-                if let Some(target) = active_rect {
-                    let anim_y = if animations_enabled() {
-                        ctx.animate_value_with_time(
-                            egui::Id::new("syspulse_sidebar_pill_y"),
-                            target.min.y,
-                            0.30,
-                        )
-                    } else {
-                        target.min.y
-                    };
-                    let pill_rect = egui::Rect::from_min_size(
-                        egui::pos2(target.min.x, anim_y),
-                        target.size(),
-                    );
-                    let bar_rect = egui::Rect::from_min_size(
-                        egui::pos2(pill_rect.left() + 3.0, pill_rect.center().y - 9.0),
-                        egui::vec2(3.5, 18.0),
-                    );
-                    ui.painter().set(
-                        pill_bg_idx,
-                        egui::epaint::RectShape::filled(pill_rect, CornerRadius::same(10), p.accent_soft),
-                    );
-                    ui.painter().set(
-                        pill_bar_idx,
-                        egui::epaint::RectShape::filled(bar_rect, CornerRadius::same(2), p.accent),
-                    );
-                }
+                        if t > 0.01 {
+                            let full_h = 46.0_f32;
+                            let cur_h = full_h * t;
+                            let start_pos = ui.cursor().min;
+                            let clip = egui::Rect::from_min_size(
+                                start_pos,
+                                egui::vec2(ui.available_width(), cur_h),
+                            );
+                            ui.scope_builder(egui::UiBuilder::new().max_rect(clip), |ui| {
+                                ui.set_clip_rect(clip.intersect(ui.clip_rect()));
+                                ui.multiply_opacity(t * 0.85);
+                                ui.add_space(4.0);
+                                ui.indent(egui::Id::new("sidebar_other_indent"), |ui| {
+                                    ui.add(
+                                        egui::Label::new(
+                                            RichText::new(tr(
+                                                lang,
+                                                "Плагины, Твики и будущие модули",
+                                                "Plugins, Tweaks & future modules",
+                                            ))
+                                            .size(11.5)
+                                            .color(p.text_dim),
+                                        )
+                                        .wrap(),
+                                    );
+                                });
+                            });
+                            ui.advance_cursor_after_rect(clip);
+                            if just_opened_other || (self.sidebar_grp_other && t_raw < 0.999) {
+                                ui.scroll_to_rect(clip, Some(egui::Align::BOTTOM));
+                            }
+                        } else if just_opened_other {
+                            ui.scroll_to_rect(g_rect, Some(egui::Align::BOTTOM));
+                        }
+
+                        if let Some(target) = active_rect {
+                            let rel_target_y = target.min.y - content_top_y;
+                            let anim_rel_y = if animations_enabled() {
+                                ctx.animate_value_with_time(
+                                    egui::Id::new("syspulse_sidebar_pill_y"),
+                                    rel_target_y,
+                                    0.30,
+                                )
+                            } else {
+                                rel_target_y
+                            };
+                            let pill_rect = egui::Rect::from_min_size(
+                                egui::pos2(target.min.x, content_top_y + anim_rel_y),
+                                target.size(),
+                            );
+                            let bar_rect = egui::Rect::from_min_size(
+                                egui::pos2(pill_rect.left() + 3.0, pill_rect.center().y - 9.0),
+                                egui::vec2(3.5, 18.0),
+                            );
+                            ui.painter().set(
+                                pill_bg_idx,
+                                egui::epaint::RectShape::filled(pill_rect, CornerRadius::same(10), p.accent_soft),
+                            );
+                            ui.painter().set(
+                                pill_bar_idx,
+                                egui::epaint::RectShape::filled(bar_rect, CornerRadius::same(2), p.accent),
+                            );
+                        }
+                    });
 
                 ui.with_layout(egui::Layout::bottom_up(egui::Align::Min), |ui| {
                     if nav_item(ui, icons::LINK, "GitHub ↗", false).clicked() {
@@ -1131,7 +1210,7 @@ impl SysPulseApp {
                     if nav_item(ui, icons::SETTINGS, tr(lang, "Настройки", "Settings"), self.show_settings).clicked() {
                         self.show_settings = !self.show_settings;
                     }
-                    ui.add_space(6.0);
+                    ui.add_space(4.0);
                     ui.separator();
                 });
             });
@@ -1146,67 +1225,283 @@ impl SysPulseApp {
     fn render_health_card(&mut self, ui: &mut egui::Ui) {
         let lang = self.settings.lang;
         let p = palette();
-        let (col, word) = if self.health_score >= 85 {
-            (p.success, tr(lang, "Отлично", "Healthy"))
+        let (col_start, col_end, dot_col, word) = if self.health_score >= 85 {
+            (
+                p.accent,
+                Color32::from_rgb(56, 232, 214),
+                p.success,
+                tr(lang, "Отлично • Система в норме", "Optimal • Systems Nominal"),
+            )
         } else if self.health_score >= 60 {
-            (p.warning, tr(lang, "Внимание", "Warning"))
+            (
+                p.warning,
+                Color32::from_rgb(251, 146, 60),
+                p.warning,
+                tr(lang, "Внимание • Есть замечания", "Warning • Check Issues"),
+            )
         } else {
-            (p.danger, tr(lang, "Критично", "Critical"))
+            (
+                p.danger,
+                Color32::from_rgb(244, 63, 94),
+                p.danger,
+                tr(lang, "Критично • Нужна проверка", "Critical • Action Needed"),
+            )
         };
 
         let resp = Frame::NONE
             .fill(p.surface)
             .stroke(Stroke::new(1.0_f32, p.border))
-            .corner_radius(CornerRadius::same(14))
-            .inner_margin(Margin::same(12))
+            .corner_radius(CornerRadius::same(16))
+            .inner_margin(Margin::symmetric(10, 10))
             .show(ui, |ui| {
                 ui.set_width(ui.available_width());
-                ui.horizontal(|ui| {
-                    let (rect, _) = ui.allocate_exact_size(egui::vec2(56.0, 56.0), egui::Sense::hover());
-                    draw_ring(
+                ui.vertical_centered(|ui| {
+                    let (rect, _) = ui.allocate_exact_size(egui::vec2(92.0, 92.0), egui::Sense::hover());
+                    draw_gradient_ring(
                         ui.painter(),
                         rect.center(),
-                        24.0,
-                        5.5,
+                        38.0,
+                        7.5,
                         self.health_score as f32 / 100.0,
-                        col,
+                        col_start,
+                        col_end,
                         p.surface_hi,
                     );
                     ui.painter().text(
-                        rect.center(),
+                        egui::pos2(rect.center().x, rect.center().y - 5.0),
                         egui::Align2::CENTER_CENTER,
                         format!("{}%", self.health_score),
-                        FontId::proportional(14.5),
+                        FontId::proportional(22.0),
                         p.text,
                     );
-                    ui.vertical(|ui| {
-                        ui.spacing_mut().item_spacing.y = 1.0;
-                        ui.label(RichText::new(tr(lang, "Здоровье ПК", "PC Health")).size(12.0).color(p.text_dim));
-                        ui.label(RichText::new(word).size(15.5).strong().color(col));
+                    ui.painter().text(
+                        egui::pos2(rect.center().x, rect.center().y + 13.0),
+                        egui::Align2::CENTER_CENTER,
+                        tr(lang, "Здоровье", "PC Health"),
+                        FontId::proportional(10.0),
+                        p.text_dim,
+                    );
+                    ui.add_space(4.0);
+                    ui.horizontal(|ui| {
+                        let (dr, _) = ui.allocate_exact_size(egui::vec2(8.0, 8.0), egui::Sense::hover());
+                        ui.painter().circle_filled(dr.center(), 3.2, dot_col);
                         let sub = if self.busy_refresh {
                             tr(lang, "Обновление...", "Refreshing...").to_string()
                         } else if self.health_reasons.is_empty() {
-                            tr(lang, "Замечаний нет", "No issues").to_string()
+                            word.to_string()
                         } else {
                             format!("{}: {}", tr(lang, "Замечаний", "Issues"), self.health_reasons.len())
                         };
-                        ui.label(RichText::new(sub).size(11.5).color(p.text_dim));
+                        ui.label(RichText::new(sub).size(11.5).strong().color(dot_col));
                     });
                 });
             })
             .response;
 
         resp.interact(egui::Sense::hover()).on_hover_ui(|ui| {
-            ui.strong(tr(lang, "Состояние системы (Светофор здоровья)", "System Health Breakdown"));
+            ui.label(
+                RichText::new(tr(lang, "Состояние системы (Светофор здоровья)", "System Health Breakdown"))
+                    .strong()
+                    .color(p.text),
+            );
             ui.separator();
             if self.health_reasons.is_empty() {
                 ui.colored_label(p.success, tr(lang, "Проблем не обнаружено — все показатели в норме!", "No issues detected!"));
             } else {
                 for reason in &self.health_reasons {
-                    ui.label(format!("• {}", reason));
+                    ui.label(RichText::new(format!("• {}", reason)).color(p.text));
                 }
             }
         });
+    }
+
+    fn render_top_nav_bar(&mut self, ctx: &egui::Context) {
+        let lang = self.settings.lang;
+        let p = palette();
+        let (col_start, col_end, status_col, word) = if self.health_score >= 85 {
+            (p.accent, Color32::from_rgb(56, 232, 214), p.success, tr(lang, "Отлично", "Healthy"))
+        } else if self.health_score >= 60 {
+            (p.warning, Color32::from_rgb(251, 146, 60), p.warning, tr(lang, "Внимание", "Warning"))
+        } else {
+            (p.danger, Color32::from_rgb(244, 63, 94), p.danger, tr(lang, "Критично", "Critical"))
+        };
+
+        egui::TopBottomPanel::top("top_nav_bar")
+            .show_separator_line(true)
+            .frame(
+                Frame::NONE
+                    .fill(p.sidebar)
+                    .inner_margin(Margin { left: 22, right: 22, top: 10, bottom: 8 }),
+            )
+            .show(ctx, |ui| {
+
+                ui.horizontal(|ui| {
+                    draw_brand_header(
+                        ui,
+                        self.settings_svc.is_portable,
+                        tr(lang, "Системный центр Windows", "Windows System Suite"),
+                    );
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        let health_resp = Frame::NONE
+                            .fill(p.surface)
+                            .stroke(Stroke::new(1.0_f32, p.border))
+                            .corner_radius(CornerRadius::same(12))
+                            .inner_margin(Margin::symmetric(12, 6))
+                            .show(ui, |ui| {
+
+                                ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                                    ui.spacing_mut().item_spacing.x = 8.0;
+                                    let (rr, _) = ui.allocate_exact_size(egui::vec2(26.0, 26.0), egui::Sense::hover());
+                                    draw_gradient_ring(
+                                        ui.painter(),
+                                        rr.center(),
+                                        10.5,
+                                        3.2,
+                                        self.health_score as f32 / 100.0,
+                                        col_start,
+                                        col_end,
+                                        p.surface_hi,
+                                    );
+                                    ui.vertical(|ui| {
+                                        ui.spacing_mut().item_spacing.y = 0.0;
+                                        ui.label(RichText::new(tr(lang, "Здоровье ПК", "PC Health")).size(10.5).color(p.text_dim));
+                                        ui.label(
+                                            RichText::new(format!("{}% • {}", self.health_score, word))
+                                                .size(12.5)
+                                                .strong()
+                                                .color(status_col),
+                                        );
+                                    });
+                                });
+                            })
+                            .response;
+                        health_resp.interact(egui::Sense::hover()).on_hover_ui(|ui| {
+                            ui.label(
+                                RichText::new(tr(lang, "Состояние системы", "System Health Breakdown"))
+                                    .strong()
+                                    .color(p.text),
+                            );
+                            ui.separator();
+                            if self.health_reasons.is_empty() {
+                                ui.colored_label(p.success, tr(lang, "Проблем не обнаружено!", "No issues detected!"));
+                            } else {
+                                for reason in &self.health_reasons {
+                                    ui.label(RichText::new(format!("• {}", reason)).color(p.text));
+                                }
+                            }
+                        });
+                    });
+                });
+
+                ui.add_space(8.0);
+
+                let under_idx = ui.painter().add(egui::Shape::Noop);
+                let mut active_tab_rect: Option<egui::Rect> = None;
+
+                ui.horizontal_wrapped(|ui| {
+                    ui.spacing_mut().item_spacing = egui::vec2(6.0, 4.0);
+                    for tab in [
+                        MainTab::Diagnostics,
+                        MainTab::Processes,
+                        MainTab::Cleaner,
+                        MainTab::Recovery,
+                        MainTab::LogsCrash,
+                        MainTab::Security,
+                        MainTab::Network,
+                    ] {
+                        let (glyph, title, _) = self.tab_meta(tab);
+                        let is_active = self.active_tab == tab;
+                        let fill = if is_active { p.accent_soft } else { Color32::TRANSPARENT };
+                        let fg = if is_active { p.text } else { p.text_dim };
+                        let resp = ui.add(
+                            egui::Button::new(
+                                RichText::new(with_icon(glyph, title)).size(13.5).strong().color(fg),
+                            )
+                            .fill(fill)
+                            .stroke(Stroke::new(
+                                1.0_f32,
+                                if is_active {
+                                    Color32::from_rgba_unmultiplied(p.accent.r(), p.accent.g(), p.accent.b(), 120)
+                                } else {
+                                    Color32::TRANSPARENT
+                                },
+                            ))
+                            .corner_radius(CornerRadius::same(10)),
+                        );
+                        if is_active {
+                            active_tab_rect = Some(resp.rect);
+                        }
+                        if resp.clicked() && !is_active {
+                            self.tab_fade_from = Some(self.active_tab);
+                            self.active_tab = tab;
+                            self.tab_switch_at = Some(Instant::now());
+                            logger::log_action("NAV", &format!("Переход на вкладку {:?}", tab));
+                            if tab == MainTab::Network {
+                                self.refresh_network_now();
+                            } else if tab == MainTab::Processes {
+                                self.refresh_processes_now();
+                            }
+                        }
+                    }
+
+                    ui.separator();
+
+                    let set_fill = if self.show_settings { p.accent_soft } else { Color32::TRANSPARENT };
+                    if ui
+                        .add(
+                            egui::Button::new(
+                                RichText::new(with_icon(icons::SETTINGS, tr(lang, "Настройки", "Settings")))
+                                    .size(13.5)
+                                    .color(if self.show_settings { p.text } else { p.text_dim }),
+                            )
+                            .fill(set_fill)
+                            .stroke(Stroke::NONE)
+                            .corner_radius(CornerRadius::same(10)),
+                        )
+                        .clicked()
+                    {
+                        self.show_settings = !self.show_settings;
+                    }
+
+                    if ui
+                        .add(
+                            egui::Button::new(
+                                RichText::new(with_icon(icons::LINK, "GitHub ↗"))
+                                    .size(13.5)
+                                    .color(p.text_dim),
+                            )
+                            .fill(Color32::TRANSPARENT)
+                            .stroke(Stroke::NONE)
+                            .corner_radius(CornerRadius::same(10)),
+                        )
+                        .clicked()
+                    {
+                        logger::log_action("UI", &format!("Открыт GitHub: {}", self.settings.github_repo_url));
+                        open_shell_target(&self.settings.github_repo_url);
+                    }
+                });
+
+                if let Some(target) = active_tab_rect {
+                    let anim_x = if animations_enabled() {
+                        ctx.animate_value_with_time(egui::Id::new("syspulse_topbar_x"), target.min.x, 0.28)
+                    } else {
+                        target.min.x
+                    };
+                    let anim_w = if animations_enabled() {
+                        ctx.animate_value_with_time(egui::Id::new("syspulse_topbar_w"), target.width(), 0.28)
+                    } else {
+                        target.width()
+                    };
+                    let bar = egui::Rect::from_min_size(
+                        egui::pos2(anim_x + 8.0, target.bottom() + 1.0),
+                        egui::vec2((anim_w - 16.0).max(16.0), 2.5),
+                    );
+                    ui.painter().set(
+                        under_idx,
+                        egui::epaint::RectShape::filled(bar, CornerRadius::same(2), p.accent),
+                    );
+                }
+            });
     }
 
     fn render_header(&mut self, ctx: &egui::Context) {
@@ -1224,11 +1519,21 @@ impl SysPulseApp {
             .show(ctx, |ui| {
 
                 let wide = ui.available_width() >= 1020.0;
+                let is_diag = self.active_tab == MainTab::Diagnostics;
+                let live_on = self.live_graphs_enabled;
 
                 let mut render_actions = |ui: &mut egui::Ui, rtl: bool| {
                     let draw_btns = |ui: &mut egui::Ui| {
-                        if ui.add(accent_button(with_icon(icons::ROBOT, tr(lang, "Отчёт для ИИ", "AI Report")))).clicked() {
+                        if gradient_accent_button(ui, &with_icon(icons::ROBOT, tr(lang, "Отчёт для ИИ", "AI Report"))).clicked() {
                             logger::log_action("AI_EXPORT", "Открыто окно подготовки отчёта для ИИ");
+
+                            if self.win_events.is_empty() && !self.win_events_busy {
+                                self.win_events_busy = true;
+                                let tx = self.bg_tx.clone();
+                                thread::spawn(move || {
+                                    let _ = tx.send(BgMsg::WinEventsDone(scan_windows_events(7)));
+                                });
+                            }
                             self.refresh_ai_preview();
                             self.show_ai_modal = true;
                         }
@@ -1302,17 +1607,35 @@ impl SysPulseApp {
                 if wide {
                     ui.horizontal(|ui| {
                         ui.vertical(|ui| {
-                            ui.spacing_mut().item_spacing.y = 2.0;
+                            ui.spacing_mut().item_spacing.y = 3.0;
                             ui.label(RichText::new(title).size(24.0).strong().color(p.text));
                             ui.label(RichText::new(subtitle).size(13.0).color(p.text_dim));
+                            if is_diag {
+                                ui.add_space(2.0);
+                                ui.horizontal(|ui| {
+                                    ui.spacing_mut().item_spacing.x = 6.0;
+                                    status_pill(ui, "LIVE TELEMETRY", p.success, live_on);
+                                    status_pill(ui, "RUST NATIVE", p.accent, false);
+                                    status_pill(ui, "STABLE v1.0", p.text_dim, false);
+                                });
+                            }
                         });
                         render_actions(ui, true);
                     });
                 } else {
                     ui.vertical(|ui| {
-                        ui.spacing_mut().item_spacing.y = 2.0;
+                        ui.spacing_mut().item_spacing.y = 3.0;
                         ui.label(RichText::new(title).size(24.0).strong().color(p.text));
                         ui.label(RichText::new(subtitle).size(13.0).color(p.text_dim));
+                        if is_diag {
+                            ui.add_space(2.0);
+                            ui.horizontal_wrapped(|ui| {
+                                ui.spacing_mut().item_spacing.x = 6.0;
+                                status_pill(ui, "LIVE TELEMETRY", p.success, live_on);
+                                status_pill(ui, "RUST NATIVE", p.accent, false);
+                                status_pill(ui, "STABLE v1.0", p.text_dim, false);
+                            });
+                        }
                         ui.add_space(6.0);
                         render_actions(ui, false);
                     });
@@ -1420,7 +1743,12 @@ impl SysPulseApp {
         let target_w = max_win_w.min(540.0);
         let scroll_max_h = (max_win_h - 68.0).max(180.0);
 
-        egui::Window::new(RichText::new(with_icon(icons::SETTINGS, tr(lang, "Настройки", "Settings"))).size(17.0).strong())
+        egui::Window::new(
+            RichText::new(with_icon(icons::SETTINGS, tr(lang, "Настройки", "Settings")))
+                .size(17.0)
+                .strong()
+                .color(p.text),
+        )
             .open(&mut open)
             .collapsible(false)
             .resizable(true)
@@ -1531,6 +1859,28 @@ impl SysPulseApp {
                         }
                     },
                 );
+                if self.settings.liquid_glass {
+                    let mut pct = (self.settings.glass_strength * 100.0).round() as i32;
+                    settings_row(
+                        ui,
+                        tr(lang, "Сила Liquid Glass", "Liquid Glass Strength"),
+                        Some(tr(
+                            lang,
+                            "Степень прозрачности стеклянных панелей (от плотного матового до лёгкого стекла)",
+                            "Glass panel translucency intensity (from frosted to ultra-clear)",
+                        )),
+                        |ui| {
+                            if ui
+                                .add(egui::Slider::new(&mut pct, 15..=100).suffix("%"))
+                                .changed()
+                            {
+                                self.settings.glass_strength = pct as f32 / 100.0;
+                                set_glass_strength(self.settings.glass_strength);
+                                visuals_changed = true;
+                            }
+                        },
+                    );
+                }
                 settings_row(
                     ui,
                     tr(lang, "Кастомная шапка окна", "Custom window bar"),
@@ -1542,6 +1892,39 @@ impl SysPulseApp {
                     |ui| {
                         if toggle_switch(ui, &mut self.settings.custom_titlebar).changed() {
                             visuals_changed = true;
+                        }
+                    },
+                );
+                settings_row(
+                    ui,
+                    tr(lang, "Компоновка меню", "Navigation layout"),
+                    Some(tr(
+                        lang,
+                        "Классическое боковое меню (Bento) или верхняя панель + 3-колоночный дашборд",
+                        "Classic sidebar (Bento) or top navigation bar + 3-column dashboard",
+                    )),
+                    |ui| {
+                        if chip(ui, tr(lang, "Верхняя панель", "Top bar"), self.settings.nav_layout == NavLayout::TopBar).clicked() {
+                            self.settings.nav_layout = NavLayout::TopBar;
+                            self.settings_svc.save(&self.settings);
+                        }
+                        if chip(ui, tr(lang, "Боковое меню", "Sidebar"), self.settings.nav_layout == NavLayout::Sidebar).clicked() {
+                            self.settings.nav_layout = NavLayout::Sidebar;
+                            self.settings_svc.save(&self.settings);
+                        }
+                    },
+                );
+                settings_row(
+                    ui,
+                    tr(lang, "Фоновая сетка", "Background grid"),
+                    Some(tr(
+                        lang,
+                        "Тонкая инженерная сетка на фоне рабочей области",
+                        "Subtle engineering grid on the main workspace background",
+                    )),
+                    |ui| {
+                        if toggle_switch(ui, &mut self.settings.bg_grid).changed() {
+                            self.settings_svc.save(&self.settings);
                         }
                     },
                 );
@@ -1818,6 +2201,695 @@ impl SysPulseApp {
         });
     }
 
+    fn compute_gaming_readiness_pct(&self) -> u8 {
+        let mut score: i32 = 55;
+        if self.diag.gaming.game_mode_enabled {
+            score += 15;
+        }
+        if self.diag.gaming.hags_enabled {
+            score += 12;
+        }
+        let plan_low = self.diag.gaming.power_plan.to_lowercase();
+        if plan_low.contains("высок") || plan_low.contains("high") || plan_low.contains("ultimate") || plan_low.contains("максим") {
+            score += 10;
+        } else {
+            score += 5;
+        }
+        if !self.diag.microcode.is_outdated {
+            score += 8;
+        }
+        score.clamp(0, 100) as u8
+    }
+
+    fn is_smart_healthy(&self) -> bool {
+        let s = self.diag.smart_summary.to_lowercase();
+        !(s.contains("fail") || s.contains("ошиб") || s.contains("крит") || s.contains("degrad") || s.contains("bad"))
+    }
+
+    fn collect_system_insights(&self) -> Vec<String> {
+        let lang = self.settings.lang;
+        let mut out = Vec::new();
+        if self.diag.microcode.is_outdated {
+            out.push(tr(lang, "Требуется обновление микрокода BIOS", "BIOS microcode update recommended").to_string());
+        } else {
+            out.push(tr(lang, "Микрокод CPU актуален и защищён", "CPU microcode patched & up to date").to_string());
+        }
+        if self.diag.ram_total_gb > 0.0 {
+            let pct = (self.diag.ram_used_gb / self.diag.ram_total_gb) * 100.0;
+            out.push(format!(
+                "{}: {:.1}% ({:.1} / {:.1} ГБ)",
+                tr(lang, "Загрузка RAM", "Memory overhead"),
+                pct,
+                self.diag.ram_used_gb,
+                self.diag.ram_total_gb
+            ));
+        }
+        if self.diag.c_total_gb > 0.0 {
+            out.push(format!(
+                "{}: {:.1} ГБ {}",
+                tr(lang, "Диск C", "Drive C"),
+                self.diag.c_free_gb,
+                tr(lang, "свободно", "free")
+            ));
+        }
+        if self.diag.energy.ssd_trim_enabled {
+            out.push(tr(lang, "SSD TRIM активен (защита NAND)", "SSD TRIM active (NAND protected)").to_string());
+        } else {
+            out.push(tr(lang, "Внимание: SSD TRIM отключён", "Warning: SSD TRIM disabled").to_string());
+        }
+        out
+    }
+
+    fn render_diag_hardware_bento(&mut self, ui: &mut egui::Ui, show_side_chip: bool, compact_vertical: bool) {
+        let lang = self.settings.lang;
+        let mode = self.settings.theme;
+        let p = palette();
+
+        let ram_frac = if self.diag.ram_total_gb > 0.0 {
+            (self.diag.ram_used_gb / self.diag.ram_total_gb) as f32
+        } else {
+            0.0
+        };
+        let c_used = (self.diag.c_total_gb - self.diag.c_free_gb).max(0.0);
+        let c_frac = if self.diag.c_total_gb > 0.0 {
+            (c_used / self.diag.c_total_gb) as f32
+        } else {
+            0.0
+        };
+        let c_col = if self.diag.c_total_gb > 0.0 && self.diag.c_free_gb < 15.0 { p.danger } else { p.success };
+        let mc_color = if self.diag.microcode.is_outdated { p.danger } else { p.success };
+
+        card_frame(mode).show(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.heading(tr(lang, "Архитектура железа и микрокод", "Hardware Architecture & Microcode"));
+                help_badge(ui, lang, "Vmin Shift");
+                if compact_vertical {
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        let (r, _) = ui.allocate_exact_size(egui::vec2(72.0, 56.0), egui::Sense::hover());
+                        draw_vector_chip_art(ui.painter(), r);
+                    });
+                }
+            });
+            ui.add_space(6.0);
+
+            if compact_vertical {
+
+                let rows: [(&str, String, Color32); 5] = [
+                    (tr(lang, "Система (OS)", "OS"), self.diag.os_version.clone(), p.text),
+                    ("CPU", self.diag.microcode.cpu_name.clone(), p.text),
+                    (tr(lang, "Микрокод", "Microcode"), self.diag.microcode.message.clone(), mc_color),
+                    (
+                        tr(lang, "Материнская плата", "Motherboard"),
+                        format!("{} (BIOS: {})", self.diag.motherboard, self.diag.bios_version),
+                        p.text,
+                    ),
+                    (
+                        "GPU",
+                        format!("{} ({})", self.diag.gpu_name, self.diag.gpu_driver),
+                        p.text,
+                    ),
+                ];
+                for (k, v, vc) in rows {
+                    bento_subcard_frame().show(ui, |ui| {
+                        ui.set_width(ui.available_width());
+                        ui.label(RichText::new(k).size(11.5).strong().color(p.text_dim));
+                        ui.add(egui::Label::new(RichText::new(v).size(13.0).strong().color(vc)).wrap());
+                    });
+                    ui.add_space(4.0);
+                }
+                ui.add_space(4.0);
+                metric_bar(
+                    ui,
+                    tr(lang, "Оперативная память (RAM)", "Memory (RAM)"),
+                    &format!("{:.1} / {:.1} ГБ", self.diag.ram_used_gb, self.diag.ram_total_gb),
+                    ram_frac,
+                    p.accent,
+                );
+                ui.add_space(6.0);
+                metric_bar(
+                    ui,
+                    tr(lang, "Системный диск C:", "System Drive C:"),
+                    &format!(
+                        "{}: {:.1} / {:.1} ГБ",
+                        tr(lang, "свободно", "free"),
+                        self.diag.c_free_gb,
+                        self.diag.c_total_gb
+                    ),
+                    c_frac,
+                    c_col,
+                );
+                return;
+            }
+
+            let total_w = ui.available_width();
+            let chip_w = if show_side_chip { 205.0_f32 } else { 0.0 };
+            let left_w = (total_w - chip_w - if show_side_chip { 14.0 } else { 0.0 }).max(320.0);
+
+            ui.horizontal_top(|ui| {
+                ui.allocate_ui_with_layout(
+                    egui::vec2(left_w, 0.0),
+                    egui::Layout::top_down(egui::Align::Min),
+                    |ui| {
+                        ui.set_width(left_w);
+
+                        let cols_r1 = if left_w >= 620.0 { 3 } else { 1 };
+                        if cols_r1 == 3 {
+                            ui.columns(3, |cols| {
+                                bento_subcard_frame().show(&mut cols[0], |ui| {
+                                    ui.with_layout(egui::Layout::top_down(egui::Align::Min), |ui| {
+                                        ui.set_width(ui.available_width());
+                                        ui.label(RichText::new(tr(lang, "ОС", "OS")).size(11.5).strong().color(p.accent));
+                                        ui.add(egui::Label::new(RichText::new(&self.diag.os_version).size(13.0).strong().color(p.text)).wrap());
+                                    });
+                                });
+                                bento_subcard_frame().show(&mut cols[1], |ui| {
+                                    ui.with_layout(egui::Layout::top_down(egui::Align::Min), |ui| {
+                                        ui.set_width(ui.available_width());
+                                        ui.label(RichText::new("CPU").size(11.5).strong().color(Color32::from_rgb(56, 189, 248)));
+                                        ui.add(egui::Label::new(RichText::new(&self.diag.microcode.cpu_name).size(13.0).strong().color(p.text)).wrap());
+                                    });
+                                });
+                                bento_subcard_frame().show(&mut cols[2], |ui| {
+                                    ui.with_layout(egui::Layout::top_down(egui::Align::Min), |ui| {
+                                        ui.set_width(ui.available_width());
+                                        ui.label(RichText::new(tr(lang, "Микрокод", "Microcode")).size(11.5).strong().color(mc_color));
+                                        ui.add(egui::Label::new(RichText::new(&self.diag.microcode.message).size(12.5).strong().color(mc_color)).wrap());
+                                    });
+                                });
+                            });
+                        } else {
+                            bento_subcard_frame().show(ui, |ui| {
+                                ui.with_layout(egui::Layout::top_down(egui::Align::Min), |ui| {
+                                    ui.set_width(ui.available_width());
+                                    ui.label(RichText::new(format!("{}: {}", tr(lang, "ОС", "OS"), self.diag.os_version)).strong().color(p.text));
+                                    ui.label(RichText::new(format!("CPU: {}", self.diag.microcode.cpu_name)).strong().color(p.text));
+                                    ui.colored_label(mc_color, &self.diag.microcode.message);
+                                });
+                            });
+                        }
+
+                        ui.add_space(8.0);
+
+                        ui.columns(2, |cols| {
+                            bento_subcard_frame().show(&mut cols[0], |ui| {
+                                ui.with_layout(egui::Layout::top_down(egui::Align::Min), |ui| {
+                                    ui.set_width(ui.available_width());
+                                    ui.label(RichText::new(tr(lang, "Материнская плата", "Motherboard")).size(11.5).strong().color(Color32::from_rgb(168, 85, 247)));
+                                    ui.add(
+                                        egui::Label::new(
+                                            RichText::new(format!("{}  (BIOS: {})", self.diag.motherboard, self.diag.bios_version))
+                                                .size(13.0)
+                                                .strong()
+                                                .color(p.text),
+                                        )
+                                        .wrap(),
+                                    );
+                                });
+                            });
+                            bento_subcard_frame().show(&mut cols[1], |ui| {
+                                ui.with_layout(egui::Layout::top_down(egui::Align::Min), |ui| {
+                                    ui.set_width(ui.available_width());
+                                    ui.label(RichText::new("GPU").size(11.5).strong().color(p.success));
+                                    ui.add(
+                                        egui::Label::new(
+                                            RichText::new(format!("{}  (драйвер: {})", self.diag.gpu_name, self.diag.gpu_driver))
+                                                .size(13.0)
+                                                .strong()
+                                                .color(p.text),
+                                        )
+                                        .wrap(),
+                                    );
+                                });
+                            });
+                        });
+
+                        ui.add_space(8.0);
+
+                        ui.columns(2, |cols| {
+                            bento_subcard_frame().show(&mut cols[0], |ui| {
+                                ui.with_layout(egui::Layout::top_down(egui::Align::Min), |ui| {
+                                    ui.set_width(ui.available_width());
+                                    metric_bar(
+                                        ui,
+                                        tr(lang, "Оперативная память (RAM)", "Memory (RAM)"),
+                                        &format!("{:.1} / {:.1} ГБ", self.diag.ram_used_gb, self.diag.ram_total_gb),
+                                        ram_frac,
+                                        p.accent,
+                                    );
+                                });
+                            });
+                            bento_subcard_frame().show(&mut cols[1], |ui| {
+                                ui.with_layout(egui::Layout::top_down(egui::Align::Min), |ui| {
+                                    ui.set_width(ui.available_width());
+                                    metric_bar(
+                                        ui,
+                                        tr(lang, "Системный диск C:", "System Drive C:"),
+                                        &format!(
+                                            "{}: {:.1} / {:.1} ГБ",
+                                            tr(lang, "свободно", "free"),
+                                            self.diag.c_free_gb,
+                                            self.diag.c_total_gb
+                                        ),
+                                        c_frac,
+                                        c_col,
+                                    );
+                                });
+                            });
+                        });
+                    },
+                );
+
+                if show_side_chip {
+                    ui.add_space(10.0);
+                    ui.vertical_centered(|ui| {
+                        ui.set_width(chip_w);
+                        let (art_rect, _) = ui.allocate_exact_size(egui::vec2(chip_w, 178.0), egui::Sense::hover());
+                        draw_vector_chip_art(ui.painter(), art_rect);
+                        let freq_lbl = if self.live_cpu_mhz > 0 {
+                            format!("{} МГц • {:.1}%", self.live_cpu_mhz, self.live_cpu_pct)
+                        } else {
+                            tr(lang, "Телеметрия активна", "Telemetry Active").to_string()
+                        };
+                        ui.label(RichText::new(freq_lbl).size(11.5).strong().color(p.text_dim));
+                    });
+                }
+            });
+        });
+    }
+
+    fn render_diag_live_charts(&mut self, ui: &mut egui::Ui, single_column: bool) {
+        let lang = self.settings.lang;
+        let mode = self.settings.theme;
+        let p = palette();
+
+        card_frame(mode).show(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.heading(tr(lang, "Мониторинг нагрузки и температур (60с)", "Live Hardware & Thermal Monitor (60s)"));
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    let pill_col = if self.live_graphs_enabled { p.success } else { p.text_dim };
+                    let pill_txt = if self.live_graphs_enabled {
+                        tr(lang, "Live (1с)", "Live (1s)")
+                    } else {
+                        tr(lang, "Пауза", "Paused")
+                    };
+                    if chip(ui, pill_txt, self.live_graphs_enabled).clicked() {
+                        self.live_graphs_enabled = !self.live_graphs_enabled;
+                    }
+                    let _ = pill_col;
+                });
+            });
+            ui.add_space(6.0);
+
+            let cpu_extra = match (self.live_cpu_mhz > 0, self.live_cpu_temp_c) {
+                (true, Some(t)) => format!("{:.1}% | {} МГц | {:.1}°C", self.live_cpu_pct, self.live_cpu_mhz, t),
+                (true, None) => format!("{:.1}% | {} МГц", self.live_cpu_pct, self.live_cpu_mhz),
+                (false, Some(t)) => format!("{:.1}% | {:.1}°C", self.live_cpu_pct, t),
+                (false, None) => format!("{:.1}%", self.live_cpu_pct),
+            };
+            let ram_pct = self.live_ram_hist.back().copied().unwrap_or(0.0);
+            let ram_txt = format!("{:.1}% ({:.1} ГБ)", ram_pct, self.diag.ram_used_gb);
+
+            let gpu_load_txt = match (self.live_gpu_sample.gpu_load_pct, self.live_gpu_sample.gpu_clock_mhz) {
+                (Some(l), Some(clk)) => format!("{:.0}% | {} МГц", l, clk),
+                (Some(l), None) => format!("{:.0}%", l),
+                _ => "н/д".into(),
+            };
+            let (gpu_temp_txt, gpu_temp_col) = match self.live_gpu_sample.gpu_temp_c {
+                Some(t) => {
+                    let col = if t >= 80.0 { p.danger } else if t >= 68.0 { p.warning } else { p.success };
+                    (format!("{:.1}°C", t), col)
+                }
+                None => ("н/д".into(), p.text_dim),
+            };
+            let vram_txt = match (self.live_gpu_sample.vram_used_mb, self.live_gpu_sample.vram_total_mb) {
+                (Some(u), Some(t)) => format!("{:.1}/{:.1} ГБ ({:.0}%)", u / 1024.0, t / 1024.0, (u / t) * 100.0),
+                _ => "н/д".into(),
+            };
+            let net_txt = if self.live_net_kbps >= 1024.0 {
+                format!("{:.2} МБ/с", self.live_net_kbps / 1024.0)
+            } else {
+                format!("{:.0} КБ/с", self.live_net_kbps)
+            };
+
+            if single_column {
+                sparkline_chart(ui, tr(lang, "Процессор (CPU)", "CPU Load"), &cpu_extra, &self.live_cpu_hist, p.accent);
+                ui.add_space(8.0);
+                sparkline_chart(ui, tr(lang, "Оперативная память (RAM)", "Memory Usage"), &ram_txt, &self.live_ram_hist, Color32::from_rgb(56, 232, 214));
+                ui.add_space(8.0);
+                sparkline_chart(ui, tr(lang, "Видеокарта (GPU)", "GPU Load"), &gpu_load_txt, &self.live_gpu_load_hist, Color32::from_rgb(56, 189, 248));
+                ui.add_space(8.0);
+                sparkline_chart(ui, tr(lang, "Температура GPU (°C)", "GPU Temp"), &gpu_temp_txt, &self.live_gpu_temp_hist, gpu_temp_col);
+                ui.add_space(8.0);
+                sparkline_chart(ui, tr(lang, "Видеопамять (VRAM)", "VRAM"), &vram_txt, &self.live_vram_hist, p.warning);
+                ui.add_space(8.0);
+                sparkline_chart(ui, tr(lang, "Сеть (RX + TX)", "Network"), &net_txt, &self.live_net_hist, Color32::from_rgb(168, 85, 247));
+            } else {
+                ui.columns(2, |cols| {
+                    sparkline_chart(&mut cols[0], tr(lang, "Процессор (CPU)", "CPU Load"), &cpu_extra, &self.live_cpu_hist, p.accent);
+                    sparkline_chart(&mut cols[1], tr(lang, "Оперативная память (RAM)", "Memory Usage"), &ram_txt, &self.live_ram_hist, Color32::from_rgb(56, 232, 214));
+                });
+                ui.add_space(8.0);
+                ui.columns(2, |cols| {
+                    sparkline_chart(&mut cols[0], tr(lang, "Видеокарта (GPU)", "GPU Load"), &gpu_load_txt, &self.live_gpu_load_hist, Color32::from_rgb(56, 189, 248));
+                    sparkline_chart(&mut cols[1], tr(lang, "Температура GPU (°C)", "GPU Temperature"), &gpu_temp_txt, &self.live_gpu_temp_hist, gpu_temp_col);
+                });
+                ui.add_space(8.0);
+                ui.columns(2, |cols| {
+                    sparkline_chart(&mut cols[0], tr(lang, "Видеопамять (VRAM)", "GPU Memory (VRAM)"), &vram_txt, &self.live_vram_hist, p.warning);
+                    sparkline_chart(&mut cols[1], tr(lang, "Сетевой трафик (RX + TX)", "Network Traffic (RX + TX)"), &net_txt, &self.live_net_hist, Color32::from_rgb(168, 85, 247));
+                });
+            }
+
+            if self.live_cpu_temp_c.is_none() {
+                ui.add_space(6.0);
+                ui.label(
+                    RichText::new(tr(
+                        lang,
+                        "Совет: температура CPU подхватится автоматически при запущенном LibreHardwareMonitor.",
+                        "Tip: CPU die temp is picked up automatically if LibreHardwareMonitor is running.",
+                    ))
+                    .size(11.0)
+                    .color(p.text_dim),
+                );
+            }
+        });
+    }
+
+    fn render_gaming_readiness_tooltip(&self, ui: &mut egui::Ui) {
+        let lang = self.settings.lang;
+        let p = palette();
+        let gaming_pct = self.compute_gaming_readiness_pct();
+        let plan_low = self.diag.gaming.power_plan.to_lowercase();
+        let high_power = plan_low.contains("высок")
+            || plan_low.contains("high")
+            || plan_low.contains("ultimate")
+            || plan_low.contains("максим");
+
+        ui.label(
+            RichText::new(format!(
+                "{}: {}%",
+                tr(lang, "Игровая готовность — расшифровка", "Gaming Readiness Breakdown"),
+                gaming_pct
+            ))
+            .strong()
+            .color(p.text),
+        );
+        ui.separator();
+        ui.label(
+            RichText::new(format!(
+                "• {}: +55%",
+                tr(lang, "Базовая готовность системы", "Base system readiness")
+            ))
+            .color(p.text_dim),
+        );
+        ui.label(
+            RichText::new(if self.diag.gaming.game_mode_enabled {
+                tr(lang, "✓ Игровой режим (Game Mode): Вкл (+15%)", "✓ Windows Game Mode: On (+15%)")
+            } else {
+                tr(lang, "✕ Игровой режим (Game Mode): Выкл (0% из +15%)", "✕ Windows Game Mode: Off (0% of +15%)")
+            })
+            .color(if self.diag.gaming.game_mode_enabled { p.success } else { p.warning }),
+        );
+        ui.label(
+            RichText::new(if self.diag.gaming.hags_enabled {
+                tr(lang, "✓ Аппаратное планирование GPU (HAGS): Вкл (+12%)", "✓ Hardware-Accelerated GPU Scheduling (HAGS): On (+12%)")
+            } else {
+                tr(lang, "✕ Аппаратное планирование GPU (HAGS): Выкл (0% из +12%)", "✕ Hardware-Accelerated GPU Scheduling (HAGS): Off (0% of +12%)")
+            })
+            .color(if self.diag.gaming.hags_enabled { p.success } else { p.warning }),
+        );
+        ui.label(
+            RichText::new(format!(
+                "{} {}: {} ({})",
+                if high_power { "✓" } else { "•" },
+                tr(lang, "Схема питания", "Power plan"),
+                self.diag.gaming.power_plan,
+                if high_power { "+10%" } else { "+5% из +10%" }
+            ))
+            .color(if high_power { p.success } else { p.text }),
+        );
+        ui.label(
+            RichText::new(if !self.diag.microcode.is_outdated {
+                tr(lang, "✓ Микрокод CPU актуален (+8%)", "✓ CPU microcode up to date (+8%)")
+            } else {
+                tr(lang, "✕ Микрокод CPU устарел (0% из +8%)", "✕ CPU microcode outdated (0% of +8%)")
+            })
+            .color(if !self.diag.microcode.is_outdated { p.success } else { p.danger }),
+        );
+        ui.separator();
+        ui.label(
+            RichText::new(format!(
+                "{}: {}",
+                tr(lang, "Частота монитора", "Display refresh rate"),
+                self.diag.gaming.refresh_rate_hz
+            ))
+            .size(12.0)
+            .color(p.text_dim),
+        );
+    }
+
+    fn render_smart_tooltip(&self, ui: &mut egui::Ui) {
+        let lang = self.settings.lang;
+        let p = palette();
+        ui.label(
+            RichText::new(tr(lang, "Состояние накопителей (S.M.A.R.T.)", "Storage Health (S.M.A.R.T.)"))
+                .strong()
+                .color(p.text),
+        );
+        ui.separator();
+        ui.label(RichText::new(&self.diag.smart_summary).color(p.text));
+        ui.label(
+            RichText::new(if self.diag.energy.ssd_trim_enabled {
+                tr(lang, "✓ SSD TRIM: Активен", "✓ SSD TRIM: Enabled")
+            } else {
+                tr(lang, "✕ SSD TRIM: Отключён", "✕ SSD TRIM: Disabled")
+            })
+            .color(if self.diag.energy.ssd_trim_enabled { p.success } else { p.danger }),
+        );
+    }
+
+    fn render_diag_readiness_hub(&mut self, ui: &mut egui::Ui) {
+        let lang = self.settings.lang;
+        let mode = self.settings.theme;
+        let p = palette();
+        let gaming_pct = self.compute_gaming_readiness_pct();
+        let smart_ok = self.is_smart_healthy();
+        let insights = self.collect_system_insights();
+
+        card_frame(mode).show(ui, |ui| {
+            ui.heading(tr(lang, "Готовность и сводка", "System Readiness Hub"));
+            ui.add_space(8.0);
+
+            ui.columns(2, |cols| {
+                let g_resp = bento_subcard_frame().show(&mut cols[0], |ui| {
+                    ui.set_width(ui.available_width());
+                    ui.vertical_centered(|ui| {
+                        ui.label(RichText::new(tr(lang, "Игровая готовность", "Gaming Ready")).size(11.5).strong().color(p.text_dim));
+                        ui.add_space(4.0);
+                        let (r, _) = ui.allocate_exact_size(egui::vec2(72.0, 72.0), egui::Sense::hover());
+                        draw_gradient_ring(
+                            ui.painter(),
+                            r.center(),
+                            29.0,
+                            5.5,
+                            gaming_pct as f32 / 100.0,
+                            p.accent,
+                            Color32::from_rgb(168, 85, 247),
+                            p.surface,
+                        );
+                        ui.painter().text(
+                            egui::pos2(r.center().x, r.center().y - 3.0),
+                            egui::Align2::CENTER_CENTER,
+                            format!("{}%", gaming_pct),
+                            FontId::proportional(15.5),
+                            p.text,
+                        );
+                        ui.painter().text(
+                            egui::pos2(r.center().x, r.center().y + 12.0),
+                            egui::Align2::CENTER_CENTER,
+                            if gaming_pct >= 80 { tr(lang, "Оптим.", "Optimal") } else { tr(lang, "Норма", "Good") },
+                            FontId::proportional(9.5),
+                            p.text_dim,
+                        );
+                    });
+                }).response;
+                g_resp.interact(egui::Sense::hover()).on_hover_ui(|ui| {
+                    self.render_gaming_readiness_tooltip(ui);
+                });
+
+                let s_resp = bento_subcard_frame().show(&mut cols[1], |ui| {
+                    ui.set_width(ui.available_width());
+                    ui.vertical_centered(|ui| {
+                        ui.label(RichText::new("S.M.A.R.T.").size(11.5).strong().color(p.text_dim));
+                        ui.add_space(4.0);
+                        let (r, _) = ui.allocate_exact_size(egui::vec2(72.0, 72.0), egui::Sense::hover());
+                        let (c1, c2) = if smart_ok {
+                            (Color32::from_rgb(56, 232, 214), p.success)
+                        } else {
+                            (p.warning, p.danger)
+                        };
+                        draw_gradient_ring(
+                            ui.painter(),
+                            r.center(),
+                            29.0,
+                            5.5,
+                            if smart_ok { 1.0 } else { 0.45 },
+                            c1,
+                            c2,
+                            p.surface,
+                        );
+                        ui.painter().text(
+                            egui::pos2(r.center().x, r.center().y - 3.0),
+                            egui::Align2::CENTER_CENTER,
+                            if smart_ok { "OK" } else { "WARN" },
+                            FontId::proportional(15.0),
+                            if smart_ok { p.success } else { p.warning },
+                        );
+                        ui.painter().text(
+                            egui::pos2(r.center().x, r.center().y + 12.0),
+                            egui::Align2::CENTER_CENTER,
+                            if smart_ok { tr(lang, "0 ошибок", "0 Errors") } else { tr(lang, "Проверить", "Check") },
+                            FontId::proportional(9.5),
+                            p.text_dim,
+                        );
+                    });
+                }).response;
+                s_resp.interact(egui::Sense::hover()).on_hover_ui(|ui| {
+                    self.render_smart_tooltip(ui);
+                });
+            });
+
+            ui.add_space(10.0);
+            ui.label(RichText::new(tr(lang, "Автоматические выводы", "System Insight Summary")).size(12.5).strong().color(p.text));
+            ui.add_space(4.0);
+            bento_subcard_frame().show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                for line in insights {
+                    ui.add(egui::Label::new(RichText::new(format!("• {}", line)).size(12.0).color(p.text_dim)).wrap());
+                }
+            });
+        });
+    }
+
+    fn render_diag_health_column(&mut self, ui: &mut egui::Ui) {
+        let lang = self.settings.lang;
+        let mode = self.settings.theme;
+        let p = palette();
+        let (col_start, col_end, status_col, word) = if self.health_score >= 85 {
+            (p.accent, Color32::from_rgb(56, 232, 214), p.success, tr(lang, "Отлично", "Optimal"))
+        } else if self.health_score >= 60 {
+            (p.warning, Color32::from_rgb(251, 146, 60), p.warning, tr(lang, "Внимание", "Warning"))
+        } else {
+            (p.danger, Color32::from_rgb(244, 63, 94), p.danger, tr(lang, "Критично", "Critical"))
+        };
+        let gaming_pct = self.compute_gaming_readiness_pct();
+        let smart_ok = self.is_smart_healthy();
+        let insights = self.collect_system_insights();
+
+        card_frame(mode).show(ui, |ui| {
+            ui.heading(tr(lang, "Здоровье и сводка", "System Health & Insights"));
+            ui.add_space(8.0);
+            ui.vertical_centered(|ui| {
+                let (rect, _) = ui.allocate_exact_size(egui::vec2(124.0, 124.0), egui::Sense::hover());
+                draw_gradient_ring(
+                    ui.painter(),
+                    rect.center(),
+                    50.0,
+                    9.0,
+                    self.health_score as f32 / 100.0,
+                    col_start,
+                    col_end,
+                    p.surface_hi,
+                );
+                ui.painter().text(
+                    egui::pos2(rect.center().x, rect.center().y - 6.0),
+                    egui::Align2::CENTER_CENTER,
+                    format!("{}%", self.health_score),
+                    FontId::proportional(26.0),
+                    p.text,
+                );
+                ui.painter().text(
+                    egui::pos2(rect.center().x, rect.center().y + 16.0),
+                    egui::Align2::CENTER_CENTER,
+                    tr(lang, "Здоровье ПК", "PC Health"),
+                    FontId::proportional(11.0),
+                    p.text_dim,
+                );
+                ui.add_space(4.0);
+                ui.label(
+                    RichText::new(format!(
+                        "{} • {}: {}",
+                        word,
+                        tr(lang, "Замечаний", "Warnings"),
+                        self.health_reasons.len()
+                    ))
+                    .size(12.5)
+                    .strong()
+                    .color(status_col),
+                );
+            });
+
+            ui.add_space(10.0);
+            bento_subcard_frame().show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.label(RichText::new(tr(lang, "Сводка системы", "System Insights")).size(12.5).strong().color(p.text));
+                ui.add_space(3.0);
+                for line in insights {
+                    ui.add(egui::Label::new(RichText::new(format!("• {}", line)).size(12.0).color(p.text_dim)).wrap());
+                }
+            });
+
+            ui.add_space(8.0);
+            let g3_resp = bento_subcard_frame().show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.horizontal(|ui| {
+                    ui.vertical(|ui| {
+                        ui.label(RichText::new(tr(lang, "Игровая готовность", "Gaming Readiness")).size(12.5).strong().color(p.text));
+                        ui.label(
+                            RichText::new(format!("{}% • {}", gaming_pct, self.diag.gaming.refresh_rate_hz))
+                                .size(12.0)
+                                .color(p.success),
+                        );
+                    });
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        let (r, _) = ui.allocate_exact_size(egui::vec2(32.0, 32.0), egui::Sense::hover());
+                        draw_gradient_ring(
+                            ui.painter(),
+                            r.center(),
+                            13.0,
+                            3.5,
+                            gaming_pct as f32 / 100.0,
+                            p.accent,
+                            Color32::from_rgb(168, 85, 247),
+                            p.surface,
+                        );
+                    });
+                });
+            }).response;
+            g3_resp.interact(egui::Sense::hover()).on_hover_ui(|ui| {
+                self.render_gaming_readiness_tooltip(ui);
+            });
+
+            ui.add_space(6.0);
+            let s3_resp = bento_subcard_frame().show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.label(RichText::new(tr(lang, "Статус S.M.A.R.T.", "S.M.A.R.T. Status")).size(12.5).strong().color(p.text));
+                ui.label(
+                    RichText::new(if smart_ok {
+                        tr(lang, "Все диски в норме (0 ошибок)", "All Pass (0 Errors)")
+                    } else {
+                        tr(lang, "Обнаружены предупреждения!", "Warnings detected!")
+                    })
+                    .size(12.0)
+                    .color(if smart_ok { p.success } else { p.warning }),
+                );
+            }).response;
+            s3_resp.interact(egui::Sense::hover()).on_hover_ui(|ui| {
+                self.render_smart_tooltip(ui);
+            });
+        });
+    }
+
     fn render_diagnostics_tab(&mut self, ui: &mut egui::Ui) {
         let lang = self.settings.lang;
         let mode = self.settings.theme;
@@ -1862,185 +2934,78 @@ impl SysPulseApp {
 
         ui.add_space(8.0);
 
-        let p = palette();
-        card_frame(mode).show(ui, |ui| {
-            ui.horizontal(|ui| {
-                ui.heading(tr(lang, "Оборудование и микрокод процессора", "Hardware & CPU Microcode"));
-                help_badge(ui, lang, "Vmin Shift");
+        let avail_w = ui.available_width();
+        if self.settings.nav_layout == NavLayout::TopBar && avail_w >= 1080.0 {
+            let col_gap = 12.0_f32;
+            let left_w = (avail_w * 0.25).clamp(240.0, 310.0);
+            let right_w = (avail_w * 0.34).clamp(320.0, 440.0);
+            let mid_w = (avail_w - left_w - right_w - col_gap * 2.0).max(320.0);
+
+            ui.horizontal_top(|ui| {
+                ui.spacing_mut().item_spacing.x = col_gap;
+                ui.allocate_ui_with_layout(
+                    egui::vec2(left_w, 0.0),
+                    egui::Layout::top_down(egui::Align::Min),
+                    |ui| {
+                        ui.set_width(left_w);
+                        self.render_diag_health_column(ui);
+                    },
+                );
+                ui.allocate_ui_with_layout(
+                    egui::vec2(mid_w, 0.0),
+                    egui::Layout::top_down(egui::Align::Min),
+                    |ui| {
+                        ui.set_width(mid_w);
+                        self.render_diag_hardware_bento(ui, false, true);
+                    },
+                );
+                ui.allocate_ui_with_layout(
+                    egui::vec2(right_w, 0.0),
+                    egui::Layout::top_down(egui::Align::Min),
+                    |ui| {
+                        ui.set_width(right_w);
+                        self.render_diag_live_charts(ui, true);
+                    },
+                );
             });
-            ui.add_space(4.0);
-            egui::Grid::new("hw_specs_grid")
-                .num_columns(2)
-                .spacing([18.0, 6.0])
-                .show(ui, |ui| {
-                    ui.label(RichText::new(tr(lang, "Система", "OS")).color(p.text_dim));
-                    ui.label(RichText::new(&self.diag.os_version).strong().color(p.text));
-                    ui.end_row();
+        } else {
 
-                    ui.label(RichText::new("CPU").color(p.text_dim));
-                    ui.label(RichText::new(&self.diag.microcode.cpu_name).strong().color(p.text));
-                    ui.end_row();
+            self.render_diag_hardware_bento(ui, avail_w >= 860.0, false);
+            ui.add_space(8.0);
 
-                    ui.label(RichText::new(tr(lang, "Микрокод", "Microcode")).color(p.text_dim));
-                    let mc_color = if self.diag.microcode.is_outdated { p.danger } else { p.success };
-                    ui.colored_label(mc_color, &self.diag.microcode.message);
-                    ui.end_row();
-
-                    ui.label(RichText::new(tr(lang, "Материнская плата", "Motherboard")).color(p.text_dim));
-                    ui.label(RichText::new(format!("{}  (BIOS: {})", self.diag.motherboard, self.diag.bios_version)).color(p.text));
-                    ui.end_row();
-
-                    ui.label(RichText::new("GPU").color(p.text_dim));
-                    ui.label(RichText::new(format!("{}  (драйвер: {})", self.diag.gpu_name, self.diag.gpu_driver)).color(p.text));
-                    ui.end_row();
+            if avail_w >= 960.0 {
+                let gap = 12.0_f32;
+                let hub_w = (avail_w * 0.32).clamp(280.0, 360.0);
+                let charts_w = (avail_w - hub_w - gap).max(420.0);
+                ui.horizontal_top(|ui| {
+                    ui.spacing_mut().item_spacing.x = gap;
+                    ui.allocate_ui_with_layout(
+                        egui::vec2(charts_w, 0.0),
+                        egui::Layout::top_down(egui::Align::Min),
+                        |ui| {
+                            ui.set_width(charts_w);
+                            self.render_diag_live_charts(ui, false);
+                        },
+                    );
+                    ui.allocate_ui_with_layout(
+                        egui::vec2(hub_w, 0.0),
+                        egui::Layout::top_down(egui::Align::Min),
+                        |ui| {
+                            ui.set_width(hub_w);
+                            self.render_diag_readiness_hub(ui);
+                        },
+                    );
                 });
-
-            ui.add_space(10.0);
-            let ram_frac = if self.diag.ram_total_gb > 0.0 {
-                (self.diag.ram_used_gb / self.diag.ram_total_gb) as f32
             } else {
-                0.0
-            };
-            metric_bar(
-                ui,
-                tr(lang, "Оперативная память (RAM)", "Memory (RAM)"),
-                &format!("{:.1} / {:.1} ГБ", self.diag.ram_used_gb, self.diag.ram_total_gb),
-                ram_frac,
-                p.accent,
-            );
-
-            ui.add_space(6.0);
-            let c_used = (self.diag.c_total_gb - self.diag.c_free_gb).max(0.0);
-            let c_frac = if self.diag.c_total_gb > 0.0 {
-                (c_used / self.diag.c_total_gb) as f32
-            } else {
-                0.0
-            };
-            let c_col = if self.diag.c_total_gb > 0.0 && self.diag.c_free_gb < 15.0 { p.danger } else { p.success };
-            metric_bar(
-                ui,
-                tr(lang, "Системный диск C:", "System Drive C:"),
-                &format!(
-                    "{}: {:.1} ГБ / {:.1} ГБ",
-                    tr(lang, "свободно", "free"),
-                    self.diag.c_free_gb,
-                    self.diag.c_total_gb
-                ),
-                c_frac,
-                c_col,
-            );
-        });
-
-        ui.add_space(8.0);
-
-        card_frame(mode).show(ui, |ui| {
-            ui.horizontal(|ui| {
-                ui.heading(tr(lang, "Мониторинг нагрузки и температур в реальном времени (60 сек)", "Live Hardware & Thermal Monitor (60s)"));
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    ui.checkbox(&mut self.live_graphs_enabled, tr(lang, "Автообновление (1с)", "Live (1s)"));
-                });
-            });
-            ui.add_space(6.0);
-
-            let cpu_extra = match (self.live_cpu_mhz > 0, self.live_cpu_temp_c) {
-                (true, Some(t)) => format!("{:.1}%  |  {} МГц  |  {:.1}°C", self.live_cpu_pct, self.live_cpu_mhz, t),
-                (true, None) => format!("{:.1}%  |  {} МГц", self.live_cpu_pct, self.live_cpu_mhz),
-                (false, Some(t)) => format!("{:.1}%  |  {:.1}°C", self.live_cpu_pct, t),
-                (false, None) => format!("{:.1}%", self.live_cpu_pct),
-            };
-            let ram_pct = self.live_ram_hist.back().copied().unwrap_or(0.0);
-
-            ui.columns(2, |cols| {
-                sparkline_chart(
-                    &mut cols[0],
-                    tr(lang, "Процессор (CPU)", "CPU Load"),
-                    &cpu_extra,
-                    &self.live_cpu_hist,
-                    p.accent,
-                );
-                sparkline_chart(
-                    &mut cols[1],
-                    tr(lang, "Оперативная память (RAM)", "Memory Usage"),
-                    &format!("{:.1}%  ({:.1} ГБ)", ram_pct, self.diag.ram_used_gb),
-                    &self.live_ram_hist,
-                    p.success,
-                );
-            });
-
-            ui.add_space(10.0);
-
-            let gpu_load_txt = match (self.live_gpu_sample.gpu_load_pct, self.live_gpu_sample.gpu_clock_mhz) {
-                (Some(l), Some(clk)) => format!("{:.0}%  |  {} МГц", l, clk),
-                (Some(l), None) => format!("{:.0}%", l),
-                _ => "н/д (NVIDIA SMI)".into(),
-            };
-            let (gpu_temp_txt, gpu_temp_col) = match self.live_gpu_sample.gpu_temp_c {
-                Some(t) => {
-                    let col = if t >= 80.0 { p.danger } else if t >= 68.0 { p.warning } else { p.success };
-                    (format!("{:.1}°C", t), col)
-                }
-                None => ("н/д".into(), p.text_dim),
-            };
-            ui.columns(2, |cols| {
-                sparkline_chart(
-                    &mut cols[0],
-                    tr(lang, "Видеокарта (GPU)", "GPU Load"),
-                    &gpu_load_txt,
-                    &self.live_gpu_load_hist,
-                    Color32::from_rgb(56, 189, 248),
-                );
-                sparkline_chart(
-                    &mut cols[1],
-                    tr(lang, "Температура GPU (°C)", "GPU Temperature"),
-                    &gpu_temp_txt,
-                    &self.live_gpu_temp_hist,
-                    gpu_temp_col,
-                );
-            });
-
-            ui.add_space(10.0);
-
-            let vram_txt = match (self.live_gpu_sample.vram_used_mb, self.live_gpu_sample.vram_total_mb) {
-                (Some(u), Some(t)) => format!("{:.1} / {:.1} ГБ ({:.0}%)", u / 1024.0, t / 1024.0, (u / t) * 100.0),
-                _ => "н/д".into(),
-            };
-            let net_txt = if self.live_net_kbps >= 1024.0 {
-                format!("{:.2} МБ/с", self.live_net_kbps / 1024.0)
-            } else {
-                format!("{:.0} КБ/с", self.live_net_kbps)
-            };
-            ui.columns(2, |cols| {
-                sparkline_chart(
-                    &mut cols[0],
-                    tr(lang, "Видеопамять (VRAM)", "GPU Memory (VRAM)"),
-                    &vram_txt,
-                    &self.live_vram_hist,
-                    p.warning,
-                );
-                sparkline_chart(
-                    &mut cols[1],
-                    tr(lang, "Сетевой трафик (RX + TX)", "Network Traffic (RX + TX)"),
-                    &net_txt,
-                    &self.live_net_hist,
-                    Color32::from_rgb(168, 85, 247),
-                );
-            });
-
-            if self.live_cpu_temp_c.is_none() {
-                ui.add_space(4.0);
-                ui.label(
-                    RichText::new(tr(
-                        lang,
-                        "Примечание: датчик температуры CPU на десктопных платах AMD/Intel недоступен стандартному Windows WMI без Ring0-драйвера — при запущенном LibreHardwareMonitor температура CPU подхватится автоматически.",
-                        "Note: CPU die temperature is not exposed via stock Windows WMI on desktop boards without a Ring0 driver; if LibreHardwareMonitor is running, CPU temp is picked up automatically.",
-                    ))
-                    .size(11.5)
-                    .color(p.text_dim),
-                );
+                self.render_diag_live_charts(ui, false);
+                ui.add_space(8.0);
+                self.render_diag_readiness_hub(ui);
             }
-        });
+        }
 
         ui.add_space(8.0);
+
+        let p = palette();
 
         card_frame(mode).show(ui, |ui| {
             ui.horizontal(|ui| {
@@ -3043,6 +4008,114 @@ impl SysPulseApp {
                         ui.label(&self.tool_status_msg);
                     }
                 });
+
+                ui.add_space(8.0);
+
+                let p = palette();
+                card_frame(mode).show(ui, |ui| {
+                    ui.horizontal_wrapped(|ui| {
+                        ui.heading(tr(
+                            lang,
+                            "Офлайн-анализатор скриптов и команд (Эвристика ИБ)",
+                            "Offline Script & Command Heuristic Analyzer",
+                        ));
+                        status_pill(ui, "100% OFFLINE", p.success, false);
+                    });
+                    ui.add(
+                        egui::Label::new(
+                            RichText::new(tr(
+                                lang,
+                                "Проверяет .ps1 / .bat / .cmd / .vbs / .js / .hta или любую командную строку на обфускацию PowerShell, LOLBins (certutil/mshta/bitsadmin), отключение Defender, удаление теневых копий и энтропию Шеннона.",
+                                "Scans .ps1 / .bat / .cmd / .vbs / .js / .hta or raw commands for PowerShell obfuscation, LOLBins, Defender tampering, shadow-copy deletion, and Shannon entropy.",
+                            ))
+                            .size(12.0)
+                            .color(p.text_dim),
+                        )
+                        .wrap(),
+                    );
+                    ui.add_space(6.0);
+                    ui.add(
+                        egui::TextEdit::multiline(&mut self.script_heur_input)
+                            .desired_rows(3)
+                            .desired_width(f32::INFINITY)
+                            .code_editor()
+                            .hint_text(tr(
+                                lang,
+                                "Вставьте подозрительную команду или выберите файл скрипта кнопкой ниже...",
+                                "Paste a suspicious command/script or pick a file below...",
+                            )),
+                    );
+                    ui.add_space(6.0);
+                    ui.horizontal_wrapped(|ui| {
+                        if ui
+                            .add(accent_button(tr(lang, "Проанализировать офлайн", "Analyze Offline")))
+                            .clicked()
+                            && !self.script_heur_input.trim().is_empty()
+                        {
+                            self.script_heur_report = Some(analyze_script_or_command_heuristics(
+                                &self.script_heur_input,
+                                tr(lang, "Введённая команда", "Pasted command"),
+                            ));
+                        }
+                        if ui
+                            .button(tr(lang, "Выбрать скрипт (.ps1/.bat/.cmd/.vbs/.js)", "Pick Script File"))
+                            .clicked()
+                        {
+                            if let Some(path) = rfd::FileDialog::new()
+                                .add_filter("Scripts", &["ps1", "bat", "cmd", "vbs", "js", "hta", "txt"])
+                                .pick_file()
+                            {
+                                match analyze_script_file_heuristics(&path) {
+                                    Ok(rep) => self.script_heur_report = Some(rep),
+                                    Err(e) => self.set_toast(e),
+                                }
+                            }
+                        }
+                        if self.script_heur_report.is_some()
+                            && ui.small_button(tr(lang, "Очистить", "Clear")).clicked()
+                        {
+                            self.script_heur_report = None;
+                            self.script_heur_input.clear();
+                        }
+                    });
+
+                    if let Some(rep) = &self.script_heur_report {
+                        ui.add_space(8.0);
+                        let rcol = if rep.risk_score >= 60 {
+                            p.danger
+                        } else if rep.risk_score >= 25 {
+                            p.warning
+                        } else {
+                            p.success
+                        };
+                        bento_subcard_frame().show(ui, |ui| {
+                            ui.set_width(ui.available_width());
+                            ui.horizontal_wrapped(|ui| {
+                                ui.label(
+                                    RichText::new(format!("{} — Риск: {} / 100", rep.source_name, rep.risk_score))
+                                        .strong()
+                                        .color(rcol),
+                                );
+                                ui.label(
+                                    RichText::new(format!("(Энтропия: {:.2} бит/байт)", rep.entropy))
+                                        .size(12.0)
+                                        .color(p.text_dim),
+                                );
+                            });
+                            ui.label(RichText::new(&rep.verdict).color(rcol));
+                            if !rep.hits.is_empty() {
+                                ui.add_space(4.0);
+                                for hit in &rep.hits {
+                                    ui.label(
+                                        RichText::new(format!("• [+{}] {} — {}", hit.weight, hit.rule, hit.detail))
+                                            .size(12.5)
+                                            .color(p.text),
+                                    );
+                                }
+                            }
+                        });
+                    }
+                });
             }
         }
     }
@@ -3086,13 +4159,34 @@ impl SysPulseApp {
                         }
                     });
 
-                    let mut proc_counts: std::collections::BTreeMap<String, usize> = std::collections::BTreeMap::new();
+                    if self.proc_list.is_empty() {
+                        self.proc_list = collect_processes(&mut self.live_sys);
+                    }
+                    let mut exe_by_pid: HashMap<u32, String> = HashMap::with_capacity(self.proc_list.len());
+                    let mut exe_by_name: HashMap<String, String> = HashMap::with_capacity(self.proc_list.len());
+                    for pe in &self.proc_list {
+                        if !pe.exe_path.is_empty() {
+                            exe_by_pid.insert(pe.pid, pe.exe_path.clone());
+                            exe_by_name.entry(pe.name.to_lowercase()).or_insert_with(|| pe.exe_path.clone());
+                        }
+                    }
+
+                    let mut proc_counts: std::collections::BTreeMap<String, (usize, Option<String>)> = std::collections::BTreeMap::new();
                     for r in &self.net_sockets {
                         if self.net_hide_loopback && r.scope == "Loopback" {
                             continue;
                         }
-                        *proc_counts.entry(r.process_name.clone()).or_insert(0) += 1;
+                        let exe = exe_by_pid
+                            .get(&r.pid)
+                            .or_else(|| exe_by_name.get(&r.process_name.to_lowercase()))
+                            .cloned();
+                        let entry = proc_counts.entry(r.process_name.clone()).or_insert((0, None));
+                        entry.0 += 1;
+                        if entry.1.is_none() && exe.is_some() {
+                            entry.1 = exe;
+                        }
                     }
+                    let ctx_net = ui.ctx().clone();
                     if !proc_counts.is_empty() {
                         ui.add_space(4.0);
                         ui.small(tr(
@@ -3100,11 +4194,14 @@ impl SysPulseApp {
                             "Выберите один или несколько процессов для фильтрации:",
                             "Click one or more processes to filter:",
                         ));
-                        ScrollArea::vertical().id_salt("net_proc_chips").max_height(88.0).show(ui, |ui| {
+                        ScrollArea::vertical().id_salt("net_proc_chips").max_height(96.0).show(ui, |ui| {
                             ui.horizontal_wrapped(|ui| {
-                                for (pname, cnt) in &proc_counts {
+                                for (pname, (cnt, exe_opt)) in &proc_counts {
                                     let is_sel = self.net_selected_procs.contains(pname);
-                                    if chip(ui, &format!("{} ({})", pname, cnt), is_sel).clicked() {
+                                    let icon_tid = exe_opt
+                                        .as_deref()
+                                        .and_then(|ep| self.get_or_load_exe_icon(&ctx_net, ep));
+                                    if chip_with_icon(ui, icon_tid, &format!("{} ({})", pname, cnt), is_sel).clicked() {
                                         if is_sel {
                                             self.net_selected_procs.remove(pname);
                                         } else {
@@ -3119,7 +4216,7 @@ impl SysPulseApp {
                     ui.separator();
 
                     let needle = self.net_filter.to_lowercase();
-                    let filtered_sockets: Vec<SocketRow> = self
+                    let mut filtered_sockets: Vec<SocketRow> = self
                         .net_sockets
                         .iter()
                         .filter(|r| {
@@ -3142,6 +4239,59 @@ impl SysPulseApp {
                         })
                         .cloned()
                         .collect();
+
+                    let net_sort = self.net_sort;
+                    let net_asc = self.net_sort_asc;
+                    filtered_sockets.sort_by(|a, b| {
+                        let ord = match net_sort {
+                            NetSort::Name => a
+                                .process_name
+                                .to_lowercase()
+                                .cmp(&b.process_name.to_lowercase())
+                                .then_with(|| a.protocol.cmp(&b.protocol))
+                                .then_with(|| a.remote_addr.cmp(&b.remote_addr)),
+                            NetSort::Protocol => a
+                                .protocol
+                                .cmp(&b.protocol)
+                                .then_with(|| a.process_name.to_lowercase().cmp(&b.process_name.to_lowercase())),
+                            NetSort::State => a
+                                .state
+                                .cmp(&b.state)
+                                .then_with(|| a.process_name.to_lowercase().cmp(&b.process_name.to_lowercase())),
+                            NetSort::Scope => a
+                                .scope
+                                .cmp(&b.scope)
+                                .then_with(|| a.process_name.to_lowercase().cmp(&b.process_name.to_lowercase())),
+                        };
+                        if net_asc { ord } else { ord.reverse() }
+                    });
+
+                    ui.horizontal_wrapped(|ui| {
+                        ui.small(tr(lang, "Сортировка:", "Sort by:"));
+                        let arrow = if self.net_sort_asc { " ▲" } else { " ▼" };
+                        for (kind, ru, en) in [
+                            (NetSort::Name, "Имя процесса", "Process Name"),
+                            (NetSort::Protocol, "Протокол", "Protocol"),
+                            (NetSort::State, "Статус", "State"),
+                            (NetSort::Scope, "Зона (WAN/LAN)", "Scope"),
+                        ] {
+                            let active = self.net_sort == kind;
+                            let lbl = if active {
+                                format!("{}{}", tr(lang, ru, en), arrow)
+                            } else {
+                                tr(lang, ru, en).to_string()
+                            };
+                            if chip(ui, &lbl, active).clicked() {
+                                if active {
+                                    self.net_sort_asc = !self.net_sort_asc;
+                                } else {
+                                    self.net_sort = kind;
+                                    self.net_sort_asc = true;
+                                }
+                            }
+                        }
+                    });
+                    ui.add_space(4.0);
 
                     ui.horizontal_wrapped(|ui| {
                         let has_rows = !filtered_sockets.is_empty();
@@ -3218,22 +4368,44 @@ impl SysPulseApp {
 
                     ui.add_space(4.0);
 
-                    ScrollArea::vertical().id_salt("net_socket_rows").max_height(320.0).show(ui, |ui| {
-                        for r in &filtered_sockets {
-                            ui.horizontal(|ui| {
-                                ui.monospace(format!(
-                                    "{:<3} {:<18} {:<21} -> {:<21} {:<11} [{}]",
-                                    r.protocol, r.process_name, r.local_addr, r.remote_addr, r.state, r.scope
-                                ));
-                                if r.scope == "WAN" {
-                                    let ip = crate::net_monitor::extract_remote_ip(&r.remote_addr);
-                                    if !ip.is_empty() && ui.small_button("VT").clicked() {
-                                        open_shell_target(&format!("https://www.virustotal.com/gui/ip-address/{}", ip));
+                    ScrollArea::vertical()
+                        .id_salt("net_socket_rows")
+                        .max_height(340.0)
+                        .auto_shrink([false, false])
+                        .show_rows(ui, 22.0, filtered_sockets.len(), |ui, row_range| {
+                            for idx in row_range {
+                                let r = &filtered_sockets[idx];
+                                let exe_opt = exe_by_pid
+                                    .get(&r.pid)
+                                    .or_else(|| exe_by_name.get(&r.process_name.to_lowercase()))
+                                    .cloned();
+                                let icon_tid = exe_opt
+                                    .as_deref()
+                                    .and_then(|ep| self.get_or_load_exe_icon(&ctx_net, ep));
+                                ui.horizontal(|ui| {
+                                    ui.set_height(22.0);
+                                    let (ir, _) = ui.allocate_exact_size(egui::vec2(16.0, 16.0), egui::Sense::hover());
+                                    if let Some(tid) = icon_tid {
+                                        ui.painter().image(
+                                            tid,
+                                            ir,
+                                            egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
+                                            Color32::WHITE,
+                                        );
                                     }
-                                }
-                            });
-                        }
-                    });
+                                    ui.monospace(format!(
+                                        "{:<3} {:<18} {:<21} -> {:<21} {:<11} [{}]",
+                                        r.protocol, r.process_name, r.local_addr, r.remote_addr, r.state, r.scope
+                                    ));
+                                    if r.scope == "WAN" {
+                                        let ip = crate::net_monitor::extract_remote_ip(&r.remote_addr);
+                                        if !ip.is_empty() && ui.small_button("VT").clicked() {
+                                            open_shell_target(&format!("https://www.virustotal.com/gui/ip-address/{}", ip));
+                                        }
+                                    }
+                                });
+                            }
+                        });
                 });
             }
             NetSubTab::Events => {
@@ -3412,6 +4584,18 @@ impl SysPulseApp {
     fn refresh_processes_now(&mut self) {
         self.proc_last_poll = Instant::now();
         self.proc_list = collect_processes(&mut self.live_sys);
+        self.proc_cache_dirty = true;
+    }
+
+    fn toggle_proc_sort(&mut self, target: ProcessSort) {
+        if self.proc_sort == target {
+            self.proc_sort_asc = !self.proc_sort_asc;
+        } else {
+            self.proc_sort = target;
+
+            self.proc_sort_asc = matches!(target, ProcessSort::Name | ProcessSort::Type);
+        }
+        self.proc_cache_dirty = true;
     }
 
     fn render_processes_tab(&mut self, ui: &mut egui::Ui) {
@@ -3436,30 +4620,43 @@ impl SysPulseApp {
                     tr(lang, "Автообновление (2с)", "Auto-refresh (2s)"),
                 );
                 ui.label(tr(lang, "Поиск (имя / PID / путь):", "Filter:"));
-                ui.text_edit_singleline(&mut self.proc_filter);
-                ui.checkbox(
-                    &mut self.proc_hide_system,
-                    tr(lang, "Скрыть системные", "Hide system"),
-                );
+                if ui.text_edit_singleline(&mut self.proc_filter).changed() {
+                    self.proc_cache_dirty = true;
+                }
+                if ui
+                    .checkbox(
+                        &mut self.proc_hide_system,
+                        tr(lang, "Скрыть системные", "Hide system"),
+                    )
+                    .changed()
+                {
+                    self.proc_cache_dirty = true;
+                }
             });
             ui.add_space(4.0);
             ui.horizontal_wrapped(|ui| {
                 ui.small(tr(lang, "Сортировка:", "Sort by:"));
-                if chip(ui, "CPU %", self.proc_sort == ProcessSort::Cpu).clicked() {
-                    self.proc_sort = ProcessSort::Cpu;
-                }
-                if chip(ui, tr(lang, "RAM (МБ)", "RAM (MB)"), self.proc_sort == ProcessSort::Ram).clicked() {
-                    self.proc_sort = ProcessSort::Ram;
-                }
-                if chip(ui, tr(lang, "Имя", "Name"), self.proc_sort == ProcessSort::Name).clicked() {
-                    self.proc_sort = ProcessSort::Name;
-                }
-                if chip(ui, "PID", self.proc_sort == ProcessSort::Pid).clicked() {
-                    self.proc_sort = ProcessSort::Pid;
+                let arrow = if self.proc_sort_asc { " ▲" } else { " ▼" };
+                for (kind, ru, en) in [
+                    (ProcessSort::Cpu, "CPU %", "CPU %"),
+                    (ProcessSort::Ram, "RAM (МБ)", "RAM (MB)"),
+                    (ProcessSort::Name, "Имя", "Name"),
+                    (ProcessSort::Type, "Тип (USR/SYS)", "Type (USR/SYS)"),
+                ] {
+                    let active = self.proc_sort == kind;
+                    let lbl = if active {
+                        format!("{}{}", tr(lang, ru, en), arrow)
+                    } else {
+                        tr(lang, ru, en).to_string()
+                    };
+                    if chip(ui, &lbl, active).clicked() {
+                        self.toggle_proc_sort(kind);
+                    }
                 }
                 ui.add_space(6.0);
                 if chip(ui, tr(lang, "Дерево (PID/PPID)", "Tree (PID/PPID)"), self.proc_tree_view).clicked() {
                     self.proc_tree_view = !self.proc_tree_view;
+                    self.proc_cache_dirty = true;
                 }
                 ui.small(format!(
                     " | {}: {}",
@@ -3476,17 +4673,22 @@ impl SysPulseApp {
 
         ui.add_space(8.0);
 
-        let filtered = filter_and_sort_processes(
-            &self.proc_list,
-            &self.proc_filter,
-            self.proc_hide_system,
-            self.proc_sort,
-        );
-        let display_rows: Vec<(ProcessEntry, usize)> = if self.proc_tree_view {
-            build_process_tree(&filtered)
-        } else {
-            filtered.into_iter().map(|e| (e, 0)).collect()
-        };
+        if self.proc_cache_dirty {
+            let filtered = filter_and_sort_processes(
+                &self.proc_list,
+                &self.proc_filter,
+                self.proc_hide_system,
+                self.proc_sort,
+                self.proc_sort_asc,
+            );
+            self.proc_display_cache = if self.proc_tree_view {
+                build_process_tree(&filtered)
+            } else {
+                filtered.into_iter().map(|e| (e, 0)).collect()
+            };
+            self.proc_cache_dirty = false;
+        }
+        let display_rows = self.proc_display_cache.clone();
 
         let table_h = (ui.ctx().content_rect().height() - 250.0).clamp(320.0, 920.0);
 
@@ -3504,20 +4706,58 @@ impl SysPulseApp {
             let w_path = (total_w - (w_pid + w_icon + w_name + w_cpu + w_ram + w_tag + 48.0)).max(120.0);
 
             let (hdr_rect, _) = ui.allocate_exact_size(egui::vec2(total_w, 24.0), egui::Sense::hover());
-            let hp = ui.painter();
             let hdr_font = FontId::proportional(12.5);
+            let arrow = if self.proc_sort_asc { " ▲" } else { " ▼" };
             let mut hx = hdr_rect.min.x + 8.0;
-            hp.text(egui::pos2(hx + w_pid - 8.0, hdr_rect.center().y), egui::Align2::RIGHT_CENTER, "PID", hdr_font.clone(), p.text_dim);
+            ui.painter().text(
+                egui::pos2(hx + w_pid - 8.0, hdr_rect.center().y),
+                egui::Align2::RIGHT_CENTER,
+                "PID",
+                hdr_font.clone(),
+                p.text_dim,
+            );
             hx += w_pid + w_icon;
-            hp.text(egui::pos2(hx, hdr_rect.center().y), egui::Align2::LEFT_CENTER, tr(lang, "Процесс", "Process"), hdr_font.clone(), p.text_dim);
+
+            let mut clicked_sort: Option<ProcessSort> = None;
+            let mut draw_sort_hdr = |ui: &mut egui::Ui, x0: f32, w: f32, right_align: bool, kind: ProcessSort, text: &str| {
+                let r = egui::Rect::from_min_size(egui::pos2(x0, hdr_rect.min.y), egui::vec2(w, hdr_rect.height()));
+                let resp = ui.interact(r, ui.id().with(("proc_hdr", kind as u8)), egui::Sense::click());
+                let active = self.proc_sort == kind;
+                if resp.hovered() {
+                    ui.painter().rect_filled(r, CornerRadius::same(5), p.surface_hi);
+                    ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                }
+                let lbl = if active { format!("{}{}", text, arrow) } else { text.to_string() };
+                let col = if active { p.accent } else if resp.hovered() { p.text } else { p.text_dim };
+                let (pos, align) = if right_align {
+                    (egui::pos2(r.max.x - 8.0, r.center().y), egui::Align2::RIGHT_CENTER)
+                } else {
+                    (egui::pos2(r.min.x, r.center().y), egui::Align2::LEFT_CENTER)
+                };
+                ui.painter().text(pos, align, lbl, hdr_font.clone(), col);
+                if resp.clicked() {
+                    clicked_sort = Some(kind);
+                }
+            };
+
+            draw_sort_hdr(ui, hx, w_name, false, ProcessSort::Name, tr(lang, "Процесс", "Process"));
             hx += w_name;
-            hp.text(egui::pos2(hx + w_cpu - 8.0, hdr_rect.center().y), egui::Align2::RIGHT_CENTER, "CPU %", hdr_font.clone(), p.text_dim);
+            draw_sort_hdr(ui, hx, w_cpu, true, ProcessSort::Cpu, "CPU %");
             hx += w_cpu;
-            hp.text(egui::pos2(hx + w_ram - 8.0, hdr_rect.center().y), egui::Align2::RIGHT_CENTER, tr(lang, "RAM (МБ)", "RAM (MB)"), hdr_font.clone(), p.text_dim);
+            draw_sort_hdr(ui, hx, w_ram, true, ProcessSort::Ram, tr(lang, "RAM (МБ)", "RAM (MB)"));
             hx += w_ram + 8.0;
-            hp.text(egui::pos2(hx, hdr_rect.center().y), egui::Align2::LEFT_CENTER, tr(lang, "Тип", "Type"), hdr_font.clone(), p.text_dim);
+            draw_sort_hdr(ui, hx, w_tag, false, ProcessSort::Type, tr(lang, "Тип", "Type"));
             hx += w_tag;
-            hp.text(egui::pos2(hx, hdr_rect.center().y), egui::Align2::LEFT_CENTER, tr(lang, "Путь к .exe", "Executable path"), hdr_font, p.text_dim);
+            ui.painter().text(
+                egui::pos2(hx, hdr_rect.center().y),
+                egui::Align2::LEFT_CENTER,
+                tr(lang, "Путь к .exe", "Executable path"),
+                hdr_font,
+                p.text_dim,
+            );
+            if let Some(s) = clicked_sort {
+                self.toggle_proc_sort(s);
+            }
             ui.separator();
 
             let ctx = ui.ctx().clone();
@@ -3525,17 +4765,19 @@ impl SysPulseApp {
             let body_font = FontId::proportional(13.5);
             let row_h = 26.0_f32;
 
+            let vis_count = display_rows.len();
             ScrollArea::vertical()
                 .id_salt("processes_table_scroll")
                 .max_height(table_h)
                 .auto_shrink([false, false])
                 .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysVisible)
-                .show(ui, |ui| {
+                .show_rows(ui, row_h, vis_count, |ui, row_range| {
                     let row_w = ui.available_width().max(total_w - 16.0);
                     let dyn_path_w = (row_w - (w_pid + w_icon + w_name + w_cpu + w_ram + w_tag + 28.0)).max(100.0);
                     let max_path_chars = ((dyn_path_w / 7.2) as usize).max(16);
 
-                    for (proc_item, depth) in display_rows.iter().take(300) {
+                    for idx in row_range {
+                        let (proc_item, depth) = &display_rows[idx];
                         let is_sel = self.proc_selected_pid == Some(proc_item.pid);
                         let (row_rect, resp) = ui.allocate_exact_size(egui::vec2(row_w, row_h), egui::Sense::click());
 
@@ -3630,7 +4872,10 @@ impl SysPulseApp {
                         );
                         x += w_ram + 8.0;
 
-                        let (tag, tag_col) = if proc_item.is_system {
+                        let is_paused = self.proc_suspended_pids.contains(&proc_item.pid);
+                        let (tag, tag_col) = if is_paused {
+                            ("PAUSE", p.warning)
+                        } else if proc_item.is_system {
                             ("SYS", p.text_dim)
                         } else {
                             ("USR", p.success)
@@ -3698,31 +4943,42 @@ impl SysPulseApp {
                             );
                             ui.separator();
 
-                            if ui.button(tr(lang, "Заморозить (Suspend)", "Suspend")).clicked() {
-                                self.proc_status_msg = match set_process_suspended(p_clone.pid, true) {
+                            if ui.button(RichText::new(tr(lang, "Завершить процесс", "Kill Process")).color(p.danger)).clicked() {
+                                self.proc_status_msg = match terminate_process(p_clone.pid, false) {
                                     Ok(m) | Err(m) => m,
                                 };
+                                self.proc_suspended_pids.remove(&p_clone.pid);
+                                logger::log_action("PROCESS", &self.proc_status_msg);
+                                ui.close();
+                            }
+                            if ui.button(RichText::new(tr(lang, "Завершить дерево", "Kill Process Tree")).color(p.danger)).clicked() {
+                                self.proc_status_msg = match terminate_process(p_clone.pid, true) {
+                                    Ok(m) | Err(m) => m,
+                                };
+                                self.proc_suspended_pids.remove(&p_clone.pid);
+                                logger::log_action("PROCESS", &self.proc_status_msg);
+                                ui.close();
+                            }
+                            ui.separator();
+                            if ui.button(tr(lang, "Заморозить (Suspend)", "Suspend")).clicked() {
+                                match set_process_suspended(p_clone.pid, true) {
+                                    Ok(m) => {
+                                        self.proc_suspended_pids.insert(p_clone.pid);
+                                        self.proc_status_msg = m;
+                                    }
+                                    Err(m) => self.proc_status_msg = m,
+                                }
                                 logger::log_action("PROCESS", &self.proc_status_msg);
                                 ui.close();
                             }
                             if ui.button(tr(lang, "Разморозить (Resume)", "Resume")).clicked() {
-                                self.proc_status_msg = match set_process_suspended(p_clone.pid, false) {
-                                    Ok(m) | Err(m) => m,
-                                };
-                                logger::log_action("PROCESS", &self.proc_status_msg);
-                                ui.close();
-                            }
-                            if ui.button(tr(lang, "Завершить процесс", "Kill Process")).clicked() {
-                                self.proc_status_msg = match terminate_process(p_clone.pid, false) {
-                                    Ok(m) | Err(m) => m,
-                                };
-                                logger::log_action("PROCESS", &self.proc_status_msg);
-                                ui.close();
-                            }
-                            if ui.button(tr(lang, "Завершить дерево", "Kill Process Tree")).clicked() {
-                                self.proc_status_msg = match terminate_process(p_clone.pid, true) {
-                                    Ok(m) | Err(m) => m,
-                                };
+                                match set_process_suspended(p_clone.pid, false) {
+                                    Ok(m) => {
+                                        self.proc_suspended_pids.remove(&p_clone.pid);
+                                        self.proc_status_msg = m;
+                                    }
+                                    Err(m) => self.proc_status_msg = m,
+                                }
                                 logger::log_action("PROCESS", &self.proc_status_msg);
                                 ui.close();
                             }
@@ -3869,6 +5125,26 @@ impl SysPulseApp {
         }
     }
 
+    fn get_or_load_exe_icon(&mut self, ctx: &egui::Context, exe_path: &str) -> Option<egui::TextureId> {
+        if exe_path.is_empty() {
+            return None;
+        }
+        if !self.proc_icon_cache.contains_key(exe_path) && self.proc_icon_cache.len() < 400 {
+            let tex = extract_exe_icon_rgba(exe_path).map(|(w, h, rgba)| {
+                let img = egui::ColorImage::from_rgba_unmultiplied([w, h], &rgba);
+                ctx.load_texture(
+                    format!("proc_icon_{}", exe_path),
+                    img,
+                    egui::TextureOptions::LINEAR,
+                )
+            });
+            self.proc_icon_cache.insert(exe_path.to_string(), tex);
+        }
+        self.proc_icon_cache
+            .get(exe_path)
+            .and_then(|opt| opt.as_ref().map(|t| t.id()))
+    }
+
     fn open_process_properties(&mut self, pid: u32) {
         self.proc_props_pid = Some(pid);
         self.proc_props_opened_at = Some(Instant::now());
@@ -3880,6 +5156,7 @@ impl SysPulseApp {
         self.proc_prop_modules_filter.clear();
         self.proc_prop_threads = list_process_threads(pid);
         self.proc_prop_services.clear();
+        self.proc_prop_cmd_heur = None;
 
         let tx = self.bg_tx.clone();
         thread::spawn(move || {
@@ -3888,6 +5165,13 @@ impl SysPulseApp {
         });
 
         if let Some(p) = self.proc_list.iter().find(|x| x.pid == pid) {
+
+            if !p.cmd_line.is_empty() {
+                let rep = analyze_script_or_command_heuristics(&p.cmd_line, &p.name);
+                if rep.risk_score >= 25 {
+                    self.proc_prop_cmd_heur = Some(rep);
+                }
+            }
             if !p.exe_path.is_empty() && !self.proc_hash_cache.contains_key(&p.exe_path) {
                 let exe_path = p.exe_path.clone();
                 let path = PathBuf::from(&exe_path);
@@ -3935,7 +5219,11 @@ impl SysPulseApp {
             win_frame.shadow.color = win_frame.shadow.color.gamma_multiply(alpha);
         }
 
-        egui::Window::new(tr(lang, "Свойства процесса", "Process Properties"))
+        egui::Window::new(
+            RichText::new(tr(lang, "Свойства процесса", "Process Properties"))
+                .strong()
+                .color(p.text),
+        )
             .id(egui::Id::new("proc_properties_modal"))
             .frame(win_frame)
             .open(&mut open)
@@ -3968,9 +5256,37 @@ impl SysPulseApp {
                     );
                     if ui.small_button(tr(lang, "↻ Обновить", "↻ Refresh")).clicked() {
                         self.open_process_properties(pid);
+                        self.net_sockets = snapshot_sockets();
+                    }
+                    let is_paused = self.proc_suspended_pids.contains(&pid);
+                    let pause_lbl = if is_paused {
+                        tr(lang, "▶ Разморозить", "▶ Resume")
+                    } else {
+                        tr(lang, "⏸ Заморозить", "⏸ Suspend")
+                    };
+                    if ui.small_button(pause_lbl).clicked() {
+                        match set_process_suspended(pid, !is_paused) {
+                            Ok(m) => {
+                                if is_paused {
+                                    self.proc_suspended_pids.remove(&pid);
+                                } else {
+                                    self.proc_suspended_pids.insert(pid);
+                                }
+                                self.proc_status_msg = m;
+                            }
+                            Err(m) => self.proc_status_msg = m,
+                        }
+                    }
+                    if ui.small_button(RichText::new(tr(lang, "✕ Завершить", "✕ Kill")).color(p.danger)).clicked() {
+                        self.proc_status_msg = match terminate_process(pid, false) {
+                            Ok(m) | Err(m) => m,
+                        };
+                        self.proc_suspended_pids.remove(&pid);
+                        self.refresh_processes_now();
                     }
                 });
 
+                let proc_sock_count = self.net_sockets.iter().filter(|s| s.pid == pid).count();
                 ui.add_space(4.0);
                 ui.horizontal_wrapped(|ui| {
                     let cur_tab = self.proc_prop_tab;
@@ -3986,6 +5302,10 @@ impl SysPulseApp {
                     }
                     if chip(ui, &format!("Службы ({})", self.proc_prop_services.len()), cur_tab == ProcPropTab::Services).clicked() {
                         next_tab = Some(ProcPropTab::Services);
+                    }
+                    if chip(ui, &format!("{} ({})", tr(lang, "Сокеты", "Sockets"), proc_sock_count), cur_tab == ProcPropTab::Sockets).clicked() {
+                        self.net_sockets = snapshot_sockets();
+                        next_tab = Some(ProcPropTab::Sockets);
                     }
                     if let Some(target) = next_tab {
                         if target != cur_tab {
@@ -4107,6 +5427,24 @@ impl SysPulseApp {
                                 ui.label(RichText::new(format!("PE-энтропия Шеннона: {:.2} бит/байт ({})", pe.file_entropy, pe.verdict)).size(12.5).color(p.accent));
                             }
                         }
+                        if let Some(cmd_heur) = &self.proc_prop_cmd_heur {
+                            ui.add_space(6.0);
+                            let hcol = if cmd_heur.risk_score >= 60 { p.danger } else { p.warning };
+                            bento_subcard_frame().show(ui, |ui| {
+                                ui.set_width(ui.available_width());
+                                ui.label(
+                                    RichText::new(format!(
+                                        "▲ Офлайн-эвристика командной строки: Риск {}/100",
+                                        cmd_heur.risk_score
+                                    ))
+                                    .strong()
+                                    .color(hcol),
+                                );
+                                for hit in &cmd_heur.hits {
+                                    ui.label(RichText::new(format!("• {}", hit.rule)).size(12.0).color(p.text));
+                                }
+                            });
+                        }
                     }
                     ProcPropTab::Modules => {
                         ui.horizontal(|ui| {
@@ -4161,6 +5499,37 @@ impl SysPulseApp {
                                 }
                             });
                     }
+                    ProcPropTab::Sockets => {
+                        let proc_socks: Vec<SocketRow> = self
+                            .net_sockets
+                            .iter()
+                            .filter(|s| s.pid == pid)
+                            .cloned()
+                            .collect();
+                        ScrollArea::vertical()
+                            .id_salt("proc_sockets_scroll")
+                            .max_height(310.0)
+                            .auto_shrink([false, false])
+                            .show(ui, |ui| {
+                                if proc_socks.is_empty() {
+                                    ui.label(
+                                        RichText::new(tr(
+                                            lang,
+                                            "Активных сетевых сокетов для этого процесса не найдено.",
+                                            "No active network sockets for this process.",
+                                        ))
+                                        .color(p.text_dim),
+                                    );
+                                } else {
+                                    for s in &proc_socks {
+                                        ui.monospace(format!(
+                                            "{:<3}  {:<22}  =>  {:<22}  {:<11}  [{}]",
+                                            s.protocol, s.local_addr, s.remote_addr, s.state, s.scope
+                                        ));
+                                    }
+                                }
+                            });
+                    }
                 }
             });
 
@@ -4175,7 +5544,11 @@ impl SysPulseApp {
         }
         let lang = self.settings.lang;
         let p = palette();
-        egui::Window::new(tr(lang, "Плавные анимации интерфейса", "Smooth Interface Animations"))
+        egui::Window::new(
+            RichText::new(tr(lang, "Плавные анимации интерфейса", "Smooth Interface Animations"))
+                .strong()
+                .color(p.text),
+        )
             .id(egui::Id::new("first_run_animations_prompt"))
             .collapsible(false)
             .resizable(false)
@@ -4231,7 +5604,12 @@ impl SysPulseApp {
         let mut open = self.show_ai_modal;
         let mut changed = false;
 
-        egui::Window::new(tr(lang, "Подготовка отчёта для анализа нейросетью", "Export Report for AI Analysis"))
+        let p = palette();
+        egui::Window::new(
+            RichText::new(tr(lang, "Подготовка отчёта для анализа нейросетью", "Export Report for AI Analysis"))
+                .strong()
+                .color(p.text),
+        )
             .open(&mut open)
             .collapsible(false)
             .resizable(true)
@@ -4310,7 +5688,8 @@ impl SysPulseApp {
         };
 
         let mut close = false;
-        egui::Window::new("Подтверждение действия")
+        let p = palette();
+        egui::Window::new(RichText::new("Подтверждение действия").strong().color(p.text))
             .collapsible(false)
             .resizable(false)
             .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
@@ -4481,9 +5860,10 @@ impl eframe::App for SysPulseApp {
             || self.heavy_busy
             || self.bench_busy
             || self.net_ping_busy
-            || self.active_tab == MainTab::Network
         {
             ctx.request_repaint_after(Duration::from_millis(250));
+        } else if self.active_tab == MainTab::Network && self.net_auto_refresh {
+            ctx.request_repaint_after(Duration::from_millis(500));
         } else if self.active_tab == MainTab::Diagnostics && self.live_graphs_enabled {
             ctx.request_repaint_after(Duration::from_millis(950));
         } else if self.active_tab == MainTab::Processes && self.proc_auto_refresh {
@@ -4495,7 +5875,10 @@ impl eframe::App for SysPulseApp {
 
         let p = palette();
         self.render_custom_titlebar(ctx);
-        self.render_sidebar(ctx);
+        match self.settings.nav_layout {
+            NavLayout::Sidebar => self.render_sidebar(ctx),
+            NavLayout::TopBar => self.render_top_nav_bar(ctx),
+        }
         self.render_header(ctx);
         self.render_demo_banner(ctx);
 
@@ -4520,6 +5903,10 @@ impl eframe::App for SysPulseApp {
         egui::CentralPanel::default()
             .frame(Frame::NONE.fill(p.bg).inner_margin(Margin { left: 26, right: 26, top: 6, bottom: 18 }))
             .show(ctx, |ui| {
+
+                if self.settings.bg_grid {
+                    draw_bg_grid(ui.painter(), ui.max_rect().expand(26.0));
+                }
 
                 let fade_out_dur = 0.14_f32;
                 let fade_in_dur = 0.26_f32;
