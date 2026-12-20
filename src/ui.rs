@@ -305,6 +305,7 @@ pub struct SysPulseApp {
     main_scroll_target: f32,
     main_scroll_max: f32,
     main_scroll_tab: MainTab,
+    last_frame_at: Instant,
 }
 
 fn truncate_middle(s: &str, max_chars: usize) -> String {
@@ -467,6 +468,7 @@ impl SysPulseApp {
             main_scroll_target: 0.0,
             main_scroll_max: 0.0,
             main_scroll_tab: MainTab::Diagnostics,
+            last_frame_at: Instant::now(),
         };
 
         app.apply_visual_settings(&cc.egui_ctx);
@@ -6262,13 +6264,13 @@ impl eframe::App for SysPulseApp {
                 } else if let Some(started) = self.tab_switch_at {
                     let elapsed = started.elapsed().as_secs_f32();
                     if elapsed < fade_out_dur {
-                        ctx.request_repaint();
+                        ctx.request_repaint_after(Duration::from_micros(6944));
                         let t = (elapsed / fade_out_dur).clamp(0.0, 1.0);
                         let alpha = 1.0 - t * t;
                         let old_tab = self.tab_fade_from.unwrap_or(self.active_tab);
                         (old_tab, alpha)
                     } else if elapsed < fade_out_dur + fade_in_dur {
-                        ctx.request_repaint();
+                        ctx.request_repaint_after(Duration::from_micros(6944));
                         let t = ((elapsed - fade_out_dur) / fade_in_dur).clamp(0.0, 1.0);
                         let alpha = 1.0 - (1.0 - t).powi(3);
                         (self.active_tab, alpha)
@@ -6315,7 +6317,7 @@ impl eframe::App for SysPulseApp {
                     if diff.abs() > 0.35 {
                         let k = 1.0 - (-15.0 * dt).exp();
                         self.main_scroll_cur += diff * k;
-                        ctx.request_repaint();
+                        ctx.request_repaint_after(Duration::from_micros(6944));
                     } else {
                         self.main_scroll_cur = self.main_scroll_target;
                     }
@@ -6358,6 +6360,16 @@ impl eframe::App for SysPulseApp {
         self.render_ai_modal(ctx);
         self.render_confirm_dialog(ctx);
         self.render_first_run_animations_prompt(ctx);
+
+        let frame_budget = Duration::from_micros(6944);
+        let elapsed = self.last_frame_at.elapsed();
+        if elapsed < frame_budget {
+            let wait = frame_budget - elapsed;
+            if wait >= Duration::from_millis(1) {
+                std::thread::sleep(wait);
+            }
+        }
+        self.last_frame_at = Instant::now();
     }
 }
 
